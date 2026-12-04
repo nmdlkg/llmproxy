@@ -84,7 +84,7 @@ func (m *Manager) codexPlanTierPeersLocked(origin *Auth) []*Auth {
 
 // applyCodexPlanModelCooldownLocked cools modelKey on every Codex credential sharing the
 // origin's plan tier and returns snapshots of the changed peers. Callers must hold m.mu.
-func (m *Manager) applyCodexPlanModelCooldownLocked(ctx context.Context, origin *Auth, modelKey string, resultErr *Error, now time.Time) []*Auth {
+func (m *Manager) applyCodexPlanModelCooldownLocked(origin *Auth, modelKey string, resultErr *Error, now time.Time) []*Auth {
 	period, enabled := codexPlanModelUnsupportedCooldown()
 	if !enabled || modelKey == "" {
 		return nil
@@ -114,7 +114,6 @@ func (m *Manager) applyCodexPlanModelCooldownLocked(ctx context.Context, origin 
 		updateAggregatedAvailability(peer, now)
 		peer.Generation++
 		peer.UpdatedAt = now
-		_ = m.persist(ctx, peer)
 		snapshots = append(snapshots, peer.Clone())
 	}
 	return snapshots
@@ -123,7 +122,7 @@ func (m *Manager) applyCodexPlanModelCooldownLocked(ctx context.Context, origin 
 // clearCodexPlanModelCooldownLocked lifts a tier-wide plan cooldown for modelKey once any
 // credential on the tier succeeds, so a completed rollout is picked up immediately.
 // Callers must hold m.mu.
-func (m *Manager) clearCodexPlanModelCooldownLocked(ctx context.Context, origin *Auth, modelKey string, now time.Time) []*Auth {
+func (m *Manager) clearCodexPlanModelCooldownLocked(origin *Auth, modelKey string, now time.Time) []*Auth {
 	if modelKey == "" {
 		return nil
 	}
@@ -142,10 +141,20 @@ func (m *Manager) clearCodexPlanModelCooldownLocked(ctx context.Context, origin 
 		}
 		peer.Generation++
 		peer.UpdatedAt = now
-		_ = m.persist(ctx, peer)
 		snapshots = append(snapshots, peer.Clone())
 	}
 	return snapshots
+}
+
+func (m *Manager) persistCodexPlanPeer(ctx context.Context, snapshot *Auth) {
+	release := m.lockAuthMutation(snapshot.ID)
+	defer release()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	peer := m.auths[snapshot.ID]
+	if peer != nil && peer.RegistrationEpoch == snapshot.RegistrationEpoch && peer.Generation == snapshot.Generation {
+		_ = m.persistLocked(ctx, peer)
+	}
 }
 
 // applyAuthModelProjections refreshes the registry projections for one auth snapshot.

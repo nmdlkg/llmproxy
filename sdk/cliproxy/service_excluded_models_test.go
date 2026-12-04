@@ -12,7 +12,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/config"
 )
 
-func TestRegisterModelsForAuth_UsesPreMergedExcludedModelsAttribute(t *testing.T) {
+func TestRegisterModelsForAuth_CredentialExcludedModelsOverrideGlobal(t *testing.T) {
 	service := &Service{
 		cfg: &config.Config{
 			OAuthExcludedModels: map[string][]string{
@@ -286,9 +286,10 @@ func TestRegisterModelsForAuth_AntigravityFetchesWebSearchCapability(t *testing.
 					},
 					"fetched-only-search-model": {
 						"displayName": "Fetched Only Search Model"
-					}
+					},
+					"not-enabled": {"enabled": false}
 				},
-				"webSearchModelIds": ["gemini-3.1-flash-lite", "fetched-only-search-model"]
+				"webSearchModelIds": ["gemini-3.1-flash-lite", "fetched-only-search-model", "capability-only"]
 			}`))
 	}))
 	defer server.Close()
@@ -341,6 +342,8 @@ func TestRegisterModelsForAuth_AntigravityFetchesWebSearchCapability(t *testing.
 			staticOnlyModel = model
 		case "fetched-only-search-model":
 			fetchedOnlyModel = model
+		case "capability-only", "not-enabled":
+			t.Fatalf("model without an enabled descriptor was registered: %s", model.ID)
 		}
 	}
 	if webSearchModel == nil {
@@ -356,20 +359,11 @@ func TestRegisterModelsForAuth_AntigravityFetchesWebSearchCapability(t *testing.
 	if webSearchModel.ContextLength != staticWebSearchModel.ContextLength || webSearchModel.MaxCompletionTokens != staticWebSearchModel.MaxCompletionTokens {
 		t.Fatalf("static token limits should be preserved, got=%#v static=%#v", webSearchModel, staticWebSearchModel)
 	}
-	if agentModel == nil {
-		t.Fatal("expected gemini-pro-agent to be registered")
+	if agentModel != nil || staticOnlyModel != nil {
+		t.Fatal("models absent from the account catalog must not be registered")
 	}
-	if !agentModel.SupportsWebSearch {
-		t.Fatal("gemini-pro-agent should support web search")
-	}
-	if staticOnlyModel == nil {
-		t.Fatal("expected static-only Antigravity model to remain registered")
-	}
-	if staticOnlyModel.SupportsWebSearch {
-		t.Fatal("gpt-oss-120b-medium should not support web search")
-	}
-	if fetchedOnlyModel != nil {
-		t.Fatalf("fetched-only model should not be registered: %#v", fetchedOnlyModel)
+	if fetchedOnlyModel == nil || !fetchedOnlyModel.SupportsWebSearch || fetchedOnlyModel.DisplayName != "Fetched Only Search Model" {
+		t.Fatalf("verified fetched-only model lost its descriptor or capability: %#v", fetchedOnlyModel)
 	}
 }
 

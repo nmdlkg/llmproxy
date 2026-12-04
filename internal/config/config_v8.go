@@ -3,9 +3,12 @@ package config
 import (
 	"bytes"
 	"fmt"
+	"maps"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
+	"unicode"
 
 	log "github.com/sirupsen/logrus"
 	"gopkg.in/yaml.v3"
@@ -21,6 +24,49 @@ var v8FieldIndexes = make(map[string][]int)
 var v8StructPaths []configPath
 var v8Paths = buildV8Paths()
 
+// Historical spellings are YAML-boundary aliases, not provider runtime fields.
+// The canonical client path wins by presence (including explicit false/null).
+// If it is absent, prefer the previous v8 OAuth path, then providers, then codex.
+var v8ClientPaths = []configPath{
+	{"oauth.providers.codex.optimize-multi-agent-v2", "client.codex.optimize-multi-agent-v2"},
+	{"providers.codex.optimize-multi-agent-v2", "client.codex.optimize-multi-agent-v2"},
+	{"codex.optimize-multi-agent-v2", "client.codex.optimize-multi-agent-v2"},
+}
+
+// Canonical upstream fields win by presence; historical OAuth fields precede globals.
+var v8SharedPaths = []configPath{
+	{"oauth.providers.codex.disable-codex-cloaking", "upstream.codex.disable-codex-cloaking"},
+	{"oauth.providers.codex.stream-bootstrap-buffering", "upstream.codex.stream-bootstrap-buffering"},
+	{"oauth.providers.codex.stream-bootstrap-timeout", "upstream.codex.stream-bootstrap-timeout"},
+	{"oauth.providers.codex.orphan-delegation-compatibility", "upstream.codex.orphan-delegation-compatibility"},
+	{"oauth.providers.codex.model-level-cooling", "upstream.codex.model-level-cooling"},
+	{"oauth.providers.codex.response-steering", "upstream.codex.response-steering"},
+	{"oauth.providers.codex.upstream-request-compression", "upstream.codex.upstream-request-compression"},
+	{"oauth.providers.codex.upstream-request-compression-min-bytes", "upstream.codex.upstream-request-compression-min-bytes"},
+	{"oauth.providers.codex.websocket-compression", "upstream.codex.websocket-compression"},
+	{"oauth.providers.claude.model-level-cooling", "upstream.claude.model-level-cooling"},
+	{"oauth.providers.claude.claude-code.disable-cloaking-model-list", "upstream.claude.disable-cloaking-model-list"},
+	{"oauth.providers.claude.disable-claude-cloak-mode", "upstream.claude.disable-claude-cloak-mode"},
+	{"oauth.providers.claude.header-defaults.user-agent", "upstream.claude.header-defaults.user-agent"},
+	{"oauth.providers.claude.header-defaults.package-version", "upstream.claude.header-defaults.package-version"},
+	{"oauth.providers.claude.header-defaults.runtime-version", "upstream.claude.header-defaults.runtime-version"},
+	{"oauth.providers.claude.header-defaults.os", "upstream.claude.header-defaults.os"},
+	{"oauth.providers.claude.header-defaults.arch", "upstream.claude.header-defaults.arch"},
+	{"oauth.providers.claude.header-defaults.timeout", "upstream.claude.header-defaults.timeout"},
+	{"oauth.providers.claude.header-defaults.timezone", "upstream.claude.header-defaults.timezone"},
+	{"oauth.providers.claude.header-defaults.stabilize-device-profile", "upstream.claude.header-defaults.stabilize-device-profile"},
+	{"oauth.providers.xai.inject-x-search", "upstream.xai.inject-x-search"},
+}
+
+var v8Aliases = append(append([]configPath(nil), v8ClientPaths...), v8SharedPaths...)
+
+var v8SharedStructPaths = []configPath{
+	{"oauth.providers.claude.header-defaults", "upstream.claude.header-defaults"},
+	{"oauth.providers.claude.claude-code", "upstream.claude"},
+	{"oauth.providers.claude", "upstream.claude"},
+	{"oauth.providers.xai", "upstream.xai"},
+}
+
 var v8KeyFamilies = []configPath{
 	{"gemini-api-key", "gemini"}, {"interactions-api-key", "interactions"},
 	{"vertex-api-key", "vertex"}, {"codex-api-key", "codex"},
@@ -30,8 +76,9 @@ var v8KeyFamilies = []configPath{
 
 func buildV8Paths() []configPath {
 	prefixes := []configPath{
-		{"host", "server.host"}, {"port", "server.port"}, {"trusted-proxies", "server.trusted-proxies"},
-		{"tls", "server.tls"}, {"commercial-mode", "server.commercial-mode"}, {"discovery", "server.discovery"},
+		{"host", "server.host"}, {"port", "server.port"}, {"max-request-body-bytes", "server.max-request-body-bytes"}, {"trusted-proxies", "server.trusted-proxies"},
+		{"github-token", "server.github-token"},
+		{"tls", "server.tls"}, {"shutdown-timeout", "server.shutdown-timeout"}, {"commercial-mode", "server.commercial-mode"}, {"discovery", "server.discovery"}, {"kv-store", "server.kv-store"},
 		{"remote-management", "management"}, {"api-keys", "access.api-keys"},
 		{"credential-concurrency", "credentials.concurrency"}, {"credential-in-flight", "credentials.in-flight"},
 		{"force-model-prefix", "routing.force-model-prefix"},
@@ -39,20 +86,31 @@ func buildV8Paths() []configPath {
 		{"max-retry-interval", "routing.retry.max-retry-interval"},
 		{"disable-cooling", "routing.cooldown.disable-cooling"}, {"save-cooldown-status", "routing.cooldown.save-cooldown-status"},
 		{"transient-error-cooldown-seconds", "routing.cooldown.transient-error-cooldown-seconds"},
-		{"proxy-url", "requests.proxy-url"}, {"passthrough-headers", "requests.passthrough-headers"},
+		{"proxy-url", "requests.proxy-url"}, {"tls-handshake-timeout-seconds", "requests.tls-handshake-timeout-seconds"}, {"passthrough-headers", "requests.passthrough-headers"},
 		{"nonstream-keepalive-interval", "requests.nonstream-keepalive-interval"}, {"streaming", "requests.streaming"}, {"payload", "requests.payload"},
+		{"response-compression", "server.response-compression"},
 		{"auth-dir", "oauth.auth-dir"}, {"auth-auto-refresh-workers", "oauth.auth-auto-refresh-workers"},
 		{"oauth-model-alias", "oauth.model-alias"}, {"oauth-excluded-models", "oauth.excluded-models"},
 		{"oauth-request-scoped-errors", "oauth.request-scoped-errors"}, {"oauth-settings", "oauth.settings"}, {"ws-auth", "oauth.providers.aistudio.ws-auth"},
+		{"codex.disable-codex-cloaking", "upstream.codex.disable-codex-cloaking"},
+		{"codex.stream-bootstrap-buffering", "upstream.codex.stream-bootstrap-buffering"},
+		{"codex.stream-bootstrap-timeout", "upstream.codex.stream-bootstrap-timeout"},
+		{"codex.orphan-delegation-compatibility", "upstream.codex.orphan-delegation-compatibility"},
+		{"codex.model-level-cooling", "upstream.codex.model-level-cooling"},
+		{"codex.response-steering", "upstream.codex.response-steering"},
+		{"codex.upstream-request-compression", "upstream.codex.upstream-request-compression"},
+		{"codex.upstream-request-compression-min-bytes", "upstream.codex.upstream-request-compression-min-bytes"},
+		{"codex.websocket-compression", "upstream.codex.websocket-compression"},
 		{"codex", "oauth.providers.codex"}, {"codex-header-defaults", "oauth.providers.codex.header-defaults"},
-		{"claude", "oauth.providers.claude"}, {"claude-code", "oauth.providers.claude.claude-code"},
-		{"disable-claude-cloak-mode", "oauth.providers.claude.disable-claude-cloak-mode"},
-		{"claude-header-defaults", "oauth.providers.claude.header-defaults"},
+		{"claude.oauth-include-create-api-key", "oauth.providers.claude.oauth-include-create-api-key"},
+		{"claude", "upstream.claude"}, {"claude-code", "upstream.claude"},
+		{"disable-claude-cloak-mode", "upstream.claude.disable-claude-cloak-mode"},
+		{"claude-header-defaults", "upstream.claude.header-defaults"},
 		{"antigravity", "oauth.providers.antigravity"},
 		{"antigravity-signature-cache-enabled", "oauth.providers.antigravity.signature-cache-enabled"},
 		{"antigravity-signature-bypass-strict", "oauth.providers.antigravity.signature-bypass-strict"},
 		{"quota-exceeded.antigravity-credits", "oauth.providers.antigravity.antigravity-credits"},
-		{"xai", "oauth.providers.xai"}, {"devin", "oauth.providers.devin"},
+		{"xai", "upstream.xai"}, {"devin", "oauth.providers.devin"},
 		{"disable-image-generation", "multimedia.disable-image-generation"}, {"gpt-image-2-base-model", "multimedia.gpt-image-2-base-model"},
 		{"video-result-auth-cache-ttl", "multimedia.video-result-auth-cache-ttl"},
 		{"debug", "observability.logs.debug"}, {"logging-to-file", "observability.logs.logging-to-file"},
@@ -122,6 +180,49 @@ func setYAMLPath(root *yaml.Node, path string, value *yaml.Node) {
 	*dst = *deepCopyNode(value)
 }
 
+// setYAMLPathWithComments attaches leading comments to the destination key;
+// yaml.v3 does not render a scalar value's HeadComment.
+func setYAMLPathWithComments(root *yaml.Node, path string, value *yaml.Node) {
+	setYAMLPath(root, path, value)
+	parts := strings.Split(path, ".")
+	parent := root
+	if len(parts) > 1 {
+		parent = yamlPath(root, strings.Join(parts[:len(parts)-1], "."))
+	}
+	parent.Content[findMapKeyIndex(parent, parts[len(parts)-1])].HeadComment = value.HeadComment
+	parent.Content[findMapKeyIndex(parent, parts[len(parts)-1])].FootComment = value.FootComment
+	yamlPath(root, path).HeadComment = ""
+	yamlPath(root, path).FootComment = ""
+}
+
+// copyYAMLPathValue carries key comments and comments of pruned ancestors.
+func copyYAMLPathValue(root *yaml.Node, path string) *yaml.Node {
+	copy := deepCopyNode(yamlPath(root, path))
+	parts := strings.Split(path, ".")
+	parent := root
+	parents := []*yaml.Node{root}
+	if len(parts) > 1 {
+		for _, part := range parts[:len(parts)-1] {
+			parent = yamlPath(parent, part)
+			parents = append(parents, parent)
+		}
+	}
+	if idx := findMapKeyIndex(parent, parts[len(parts)-1]); idx >= 0 {
+		key := parent.Content[idx]
+		copy.HeadComment = strings.TrimSpace(key.HeadComment + "\n" + key.LineComment + "\n" + copy.HeadComment)
+		copy.FootComment = strings.TrimSpace(copy.FootComment + "\n" + key.FootComment)
+	}
+	// A move also prunes single-child ancestors. Carry their comments with the
+	// field; section line comments become leading comments at the destination.
+	for i := len(parents) - 1; i > 0 && len(parents[i].Content) == 2; i-- {
+		idx := findMapKeyIndex(parents[i-1], parts[i-1])
+		key := parents[i-1].Content[idx]
+		copy.HeadComment = strings.TrimSpace(key.HeadComment + "\n" + key.LineComment + "\n" + parents[i].HeadComment + "\n" + parents[i].LineComment + "\n" + copy.HeadComment)
+		copy.FootComment = strings.TrimSpace(copy.FootComment + "\n" + parents[i].FootComment + "\n" + key.FootComment)
+	}
+	return copy
+}
+
 func deleteYAMLPath(root *yaml.Node, path string) bool {
 	parts := strings.SplitN(path, ".", 2)
 	idx := findMapKeyIndex(root, parts[0])
@@ -149,6 +250,29 @@ func legacyPath(root *yaml.Node, path string) *yaml.Node {
 	return node
 }
 
+// EffectiveResponseCompression returns the downstream response compression
+// settings from their canonical storage (SDKConfig.ResponseCompression, YAML
+// server.response-compression), falling back to the JSON/programmatic mirror
+// on the outer Config when the canonical value was never populated.
+func (cfg *Config) EffectiveResponseCompression() ResponseCompressionConfig {
+	if cfg == nil {
+		return ResponseCompressionConfig{}
+	}
+	if cfg.ResponseCompression.Enabled != nil || cfg.ResponseCompression.MinBytes != 0 {
+		return cfg.ResponseCompression
+	}
+	return cfg.ServerResponseCompression
+}
+
+// SyncServerResponseCompression copies the canonical response compression
+// settings into the JSON-visible mirror on the outer Config.
+func (cfg *Config) SyncServerResponseCompression() {
+	if cfg == nil {
+		return
+	}
+	cfg.ServerResponseCompression = cfg.ResponseCompression
+}
+
 // UnmarshalYAML accepts both layouts, including partially migrated documents.
 // Presence, rather than Go zero values, determines which setting wins.
 func (cfg *Config) UnmarshalYAML(node *yaml.Node) error {
@@ -156,11 +280,20 @@ func (cfg *Config) UnmarshalYAML(node *yaml.Node) error {
 	if err != nil {
 		return err
 	}
+	id, errID := configuredServerID(node)
+	if errID != nil {
+		return errID
+	}
 	decoded := legacyConfig(*cfg)
 	if err = root.Decode(&decoded); err != nil {
 		return err
 	}
+	if errValidate := decoded.Models.Validate(); errValidate != nil {
+		return errValidate
+	}
 	*cfg = Config(decoded)
+	cfg.ServerID = id
+	cfg.SyncServerResponseCompression()
 	cfg.OAuthOnlyFields = nil
 	source := expandConfigAliases(node)
 	for _, path := range v8Paths {
@@ -180,31 +313,58 @@ func flattenV8(node *yaml.Node) (*yaml.Node, error) {
 	}
 	// Decode once before transformation to reject duplicate keys even when a
 	// winning v8 value would otherwise hide the malformed legacy subtree.
-	var shape map[string]any
-	if err := node.Decode(&shape); err != nil {
+	if err := validateConfigYAMLShape(node); err != nil {
 		return nil, err
 	}
 	node = expandConfigAliases(node)
 	if _, err := normalizeV8PrivateIPAlias(node, true); err != nil {
 		return nil, err
 	}
-	for _, path := range v8Paths {
+	for _, path := range append(append([]configPath(nil), v8Paths...), v8Aliases...) {
 		parts := strings.Split(path.current, ".")
 		for i := 1; i < len(parts); i++ {
-			parent := yamlPath(node, strings.Join(parts[:i], "."))
+			parentPath := strings.Join(parts[:i], ".")
+			parent := yamlPath(node, parentPath)
 			if parent == nil {
 				break
 			}
-			// Routing is shared with the legacy layout, where null means defaults.
-			if i == 1 && parts[0] == "routing" && parent.Tag == "!!null" {
+			// Routing is shared with the legacy layout, where null means defaults,
+			// and null oauth.providers.claude is migrated as an empty shared container.
+			if parent.Tag == "!!null" && ((i == 1 && parts[0] == "routing") || parentPath == "oauth.providers.claude") {
 				break
 			}
 			if parent.Kind != yaml.MappingNode {
-				return nil, fmt.Errorf("%s must be a mapping", strings.Join(parts[:i], "."))
+				return nil, fmt.Errorf("%s must be a mapping", parentPath)
 			}
 		}
 	}
 	root := deepCopyNode(node)
+	for _, path := range v8Aliases {
+		if yamlPath(root, path.old) != nil {
+			if yamlPath(root, path.current) == nil {
+				setYAMLPathWithComments(root, path.current, copyYAMLPathValue(root, path.old))
+			}
+			deleteYAMLPath(root, path.old)
+		}
+	}
+	for _, path := range v8SharedStructPaths {
+		value := yamlPath(root, path.old)
+		if value == nil {
+			continue
+		}
+		if value.Tag != "!!null" && value.Kind != yaml.MappingNode {
+			return nil, fmt.Errorf("%s must be a mapping", path.old)
+		}
+		if value.Tag != "!!null" && len(value.Content) != 0 {
+			continue
+		}
+		if yamlPath(root, path.current) == nil {
+			copy := copyYAMLPathValue(root, path.old)
+			copy.Kind, copy.Tag, copy.Value = yaml.MappingNode, "!!map", ""
+			setYAMLPathWithComments(root, path.current, copy)
+		}
+		deleteYAMLPath(root, path.old)
+	}
 	if version := yamlPath(root, "config-version"); version != nil && (version.Tag != "!!int" || version.Value != "8") {
 		return nil, fmt.Errorf("unsupported config-version (expected 8)")
 	}
@@ -213,9 +373,10 @@ func flattenV8(node *yaml.Node) (*yaml.Node, error) {
 		deleteYAMLPath(root, "api-keys")
 	}
 	for _, path := range v8Paths {
-		if value := yamlPath(node, path.current); value != nil {
+		if value := yamlPath(root, path.current); value != nil {
+			copy := copyYAMLPathValue(root, path.current)
 			deleteYAMLPath(root, path.current)
-			setYAMLPath(root, path.old, value)
+			setYAMLPathWithComments(root, path.old, copy)
 		}
 	}
 	for _, family := range v8KeyFamilies {
@@ -234,6 +395,16 @@ var sharedKeyFields = map[string]bool{
 	"priority": true, "prefix": true, "proxy-url": true, "headers": true,
 	"models": true, "excluded-models": true, "disable-cooling": true,
 	"request-retry": true, "request-scoped-errors": true,
+	// connection-pool follows proxy-url: a group-level default that each key may
+	// override, so an operator can pool one provider without touching the others.
+	"connection-pool": true,
+}
+
+func isAllowedV8GroupField(provider, field string) bool {
+	if sharedKeyFields[field] {
+		return true
+	}
+	return (provider == "gemini" || provider == "interactions") && field == "allow-vertex-signatures"
 }
 
 func expandV8Groups(groups *yaml.Node, provider string) (*yaml.Node, error) {
@@ -255,13 +426,20 @@ func expandV8Groups(groups *yaml.Node, provider string) (*yaml.Node, error) {
 		if provider == "openai-compatibility" {
 			item := deepCopyNode(group)
 			deleteYAMLPath(item, "keys")
-			setYAMLPath(item, "api-key-entries", keys)
+			deleteYAMLPath(item, "auth_index")
+			deleteYAMLPath(item, "auth-index")
+			cleanKeys := deepCopyNode(keys)
+			for _, k := range cleanKeys.Content {
+				deleteYAMLPath(k, "auth_index")
+				deleteYAMLPath(k, "auth-index")
+			}
+			setYAMLPath(item, "api-key-entries", cleanKeys)
 			out.Content = append(out.Content, item)
 			continue
 		}
 		for i := 0; i < len(group.Content); i += 2 {
 			field := group.Content[i].Value
-			if field != "name" && field != "base-url" && field != "keys" && !sharedKeyFields[field] {
+			if field != "name" && field != "base-url" && field != "keys" && !isAllowedV8GroupField(provider, field) {
 				return nil, fmt.Errorf("api-keys.%s: unsupported group field %s", provider, field)
 			}
 		}
@@ -275,19 +453,48 @@ func expandV8Groups(groups *yaml.Node, provider string) (*yaml.Node, error) {
 			item := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
 			for i := 0; i < len(group.Content); i += 2 {
 				field := group.Content[i].Value
-				if field == "base-url" || sharedKeyFields[field] {
+				if field == "base-url" || isAllowedV8GroupField(provider, field) {
 					setYAMLPath(item, field, group.Content[i+1])
 				}
 			}
 			for i := 0; i < len(key.Content); i += 2 {
-				if key.Content[i+1].Tag != "!!null" {
-					setYAMLPath(item, key.Content[i].Value, key.Content[i+1])
+				field := key.Content[i].Value
+				if field == "auth_index" || field == "auth-index" {
+					continue
 				}
+				if key.Content[i+1].Tag == "!!null" {
+					continue
+				}
+				if field == "connection-pool" {
+					// A per-key block merges onto the group block so a key that overrides
+					// one field keeps inheriting the rest, matching the runtime resolution
+					// where an omitted field inherits the outer value. Replacing the whole
+					// block would silently drop the group's enabled: true.
+					setYAMLPath(item, field, mergeConnectionPoolNode(yamlPath(group, field), key.Content[i+1]))
+					continue
+				}
+				setYAMLPath(item, field, key.Content[i+1])
 			}
 			out.Content = append(out.Content, item)
 		}
 	}
 	return out, nil
+}
+
+// mergeConnectionPoolNode merges a per-key connection-pool block onto the group block.
+// Missing sub-keys fall back to the group value; the result is always a fresh node.
+func mergeConnectionPoolNode(base, override *yaml.Node) *yaml.Node {
+	merged := deepCopyNode(base)
+	if merged == nil || merged.Kind != yaml.MappingNode || override == nil || override.Kind != yaml.MappingNode {
+		return deepCopyNode(override)
+	}
+	for i := 0; i < len(override.Content); i += 2 {
+		if override.Content[i+1].Tag == "!!null" {
+			continue
+		}
+		setYAMLPath(merged, override.Content[i].Value, override.Content[i+1])
+	}
+	return merged
 }
 
 // groupLegacyKeys deliberately keeps one group per legacy entry: equal endpoints
@@ -309,7 +516,7 @@ func groupLegacyKeys(keys *yaml.Node, provider string) *yaml.Node {
 			key := deepCopyNode(entry)
 			for i := 0; i < len(entry.Content); i += 2 {
 				field := entry.Content[i].Value
-				if field == "base-url" || sharedKeyFields[field] {
+				if field == "base-url" || isAllowedV8GroupField(provider, field) {
 					setYAMLPath(group, field, entry.Content[i+1])
 					deleteYAMLPath(key, field)
 				}
@@ -321,44 +528,89 @@ func groupLegacyKeys(keys *yaml.Node, provider string) *yaml.Node {
 	return out
 }
 
+// ArchivedV8Section records an unrecognized configuration section name
+// together with the exact commented YAML block produced for it.
+type ArchivedV8Section struct {
+	Section string
+	Comment string
+
+	containsPlaintext bool
+	encodedCopies     []string
+}
+
 // NormalizeConfigLayout removes conflicting legacy fields. migrate also moves
 // legacy-only fields; callers use it only for an explicit v8 configuration write.
 func NormalizeConfigLayout(data []byte, migrate bool) ([]byte, bool, error) {
-	var doc yaml.Node
-	if err := yaml.Unmarshal(data, &doc); err != nil {
-		return nil, false, err
+	out, changed, commented, err := NormalizeConfigLayoutSilent(data, migrate)
+	if err == nil {
+		WarnUnrecognizedV8Sections(commented)
 	}
-	if len(doc.Content) == 0 {
-		if !migrate {
-			return data, false, nil
+	return out, changed, err
+}
+
+// NormalizeConfigLayoutSilent normalizes a config for saving without emitting
+// migration warnings. Callers may report the archived sections once saved.
+func NormalizeConfigLayoutSilent(data []byte, migrate bool) ([]byte, bool, []ArchivedV8Section, error) {
+	return normalizeConfigLayoutForSave(data, migrate, nil)
+}
+
+func normalizeConfigLayoutForSave(data []byte, migrate bool, originalSecrets map[string]bool) ([]byte, bool, []ArchivedV8Section, error) {
+	out, changed, sections, err := normalizeConfigLayout(data, migrate, originalSecrets)
+	for _, section := range sections {
+		if section.containsPlaintext {
+			return nil, false, nil, errConfigSaveOrphansSecret
 		}
-		return nil, false, fmt.Errorf("empty config")
 	}
+	return out, changed, sections, err
+}
+
+// ProjectV8ConfigLayout allows archives in a temporary view so that an explicit
+// edit can discard an unsafe archive. Check retained archives before saving.
+func ProjectV8ConfigLayout(data []byte) ([]byte, []ArchivedV8Section, error) {
+	out, _, sections, err := normalizeConfigLayout(data, true, nil)
+	return out, sections, err
+}
+
+func normalizeConfigLayout(data []byte, migrate bool, originalSecrets map[string]bool) ([]byte, bool, []ArchivedV8Section, error) {
+	docs, err := decodeConfigStream(data)
+	if err != nil {
+		return nil, false, nil, err
+	}
+	if len(docs) == 0 {
+		if !migrate {
+			return data, false, nil, nil
+		}
+		return nil, false, nil, fmt.Errorf("empty config")
+	}
+	doc := docs[0]
 	root := doc.Content[0]
 	if _, err := flattenV8(root); err != nil {
-		return nil, false, err
+		return nil, false, nil, err
 	}
+	if !migrate {
+		if !removeConflictingConfigPaths(root) {
+			return data, false, nil, nil
+		}
+		out, errEncode := encodeConfigDocument(doc, data, docs)
+		if errEncode == nil {
+			_, errEncode = decodeConfigStream(out)
+		}
+		return out, true, nil, errEncode
+	}
+	// Capture current candidates before migration drops shadowed settings, and
+	// retain candidates that were already replaced when merging runtime values.
+	secrets, _, _ := inspectConfigSecrets(docs)
+	maps.Copy(secrets, originalSecrets)
 	root = expandConfigAliases(root)
 	doc.Content[0] = root
 	changed, err := normalizeV8PrivateIPAlias(root, migrate)
 	if err != nil {
-		return nil, false, err
+		return nil, false, nil, err
 	}
-	// Empty legacy structs have no leaf fields to move. Preserve them as empty v8
-	// mappings; null structs also mean defaults. User-owned maps are not included.
-	paths := append([]configPath(nil), v8Paths...)
-	for _, path := range v8StructPaths {
-		old := yamlPath(root, path.old)
-		if old == nil || (!migrate && yamlPath(root, path.current) == nil) {
-			continue
-		}
-		if old.Tag == "!!null" {
-			old.Kind, old.Tag, old.Value = yaml.MappingNode, "!!map", ""
-		} else if old.Kind != yaml.MappingNode || len(old.Content) != 0 {
-			continue
-		}
-		paths = append(paths, path)
-	}
+	// Move leaf fields before checking empty containers so migrating a leaf into
+	// an existing empty container (e.g. claude.oauth-include-create-api-key into
+	// oauth.providers.claude: {}) populates it instead of moving it away.
+	paths := append(append([]configPath(nil), v8Aliases...), v8Paths...)
 	for _, path := range paths {
 		old := legacyPath(root, path.old)
 		if old == nil {
@@ -368,20 +620,30 @@ func NormalizeConfigLayout(data []byte, migrate bool) ([]byte, bool, error) {
 		if current == nil && !migrate {
 			continue
 		}
-		copy := deepCopyNode(old)
-		// A leading field comment belongs to its key node in yaml.v3. Carry it
-		// with the value when moving that key into a different mapping.
-		parts := strings.Split(path.old, ".")
-		parent := root
-		if len(parts) > 1 {
-			parent = yamlPath(root, strings.Join(parts[:len(parts)-1], "."))
-		}
-		if idx := findMapKeyIndex(parent, parts[len(parts)-1]); idx >= 0 {
-			copy.HeadComment = strings.TrimSpace(parent.Content[idx].HeadComment + "\n" + copy.HeadComment)
-		}
+		copy := copyYAMLPathValue(root, path.old)
 		deleteYAMLPath(root, path.old)
 		if current == nil {
-			setYAMLPath(root, path.current, copy)
+			setYAMLPathWithComments(root, path.current, copy)
+		}
+		changed = true
+	}
+	// Empty legacy structs have no leaf fields to move. Preserve them as empty v8
+	// mappings; null structs also mean defaults. User-owned maps are not included.
+	for _, path := range append(append([]configPath(nil), v8StructPaths...), v8SharedStructPaths...) {
+		old := yamlPath(root, path.old)
+		if old == nil || (!migrate && yamlPath(root, path.current) == nil) {
+			continue
+		}
+		if old.Tag == "!!null" {
+			old.Kind, old.Tag, old.Value = yaml.MappingNode, "!!map", ""
+		} else if old.Kind != yaml.MappingNode || len(old.Content) != 0 {
+			continue
+		}
+		current := yamlPath(root, path.current)
+		copy := copyYAMLPathValue(root, path.old)
+		deleteYAMLPath(root, path.old)
+		if current == nil {
+			setYAMLPathWithComments(root, path.current, copy)
 		}
 		changed = true
 	}
@@ -400,24 +662,103 @@ func NormalizeConfigLayout(data []byte, migrate bool) ([]byte, bool, error) {
 		deleteYAMLPath(root, family.old)
 		changed = true
 	}
+	var commented []ArchivedV8Section
 	if migrate {
 		// Existing unknown fields are ignored by the runtime. Retain their
 		// contents as comments while keeping new v8 writes strictly validated.
-		if err := commentUnknownV8Sections(root); err != nil {
-			return nil, false, err
+		var errComment error
+		commented, errComment = commentUnknownV8Sections(root, configPlaintextValues(secrets))
+		if errComment != nil {
+			return nil, false, nil, errComment
 		}
 		setYAMLPath(root, "config-version", &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!int", Value: "8"})
 		changed = true
 	}
 	if !changed {
-		return data, false, nil
+		return data, false, commented, nil
 	}
-	out, err := yaml.Marshal(&doc)
-	return out, true, err
+	out, err := encodeConfigDocument(doc, data, docs)
+	if err == nil {
+		_, err = decodeConfigStream(out)
+	}
+	return out, true, commented, err
+}
+
+// Select conflicts from the resolved view, but edit the actual graph without
+// flattening unrelated aliases and merges in the startup file.
+func removeConflictingConfigPaths(root *yaml.Node) bool {
+	view := expandConfigAliases(root)
+	changed := false
+	const oldPrivateIPs = "codex.live-media-relay.allow-private-remote-ips"
+	if yamlPath(view, "oauth.providers.codex.live-media-relay.disable-private-remote-ips") != nil {
+		changed = removeConfigPath(root, oldPrivateIPs, false)
+	}
+	for _, path := range append(append([]configPath(nil), v8Aliases...), v8Paths...) {
+		if legacyPath(view, path.old) != nil && yamlPath(view, path.current) != nil {
+			changed = removeConfigPath(root, path.old, false) || changed
+		}
+	}
+	for _, path := range append(append([]configPath(nil), v8StructPaths...), v8SharedStructPaths...) {
+		if yamlPath(view, path.current) != nil {
+			changed = removeConfigPath(root, path.old, true) || changed
+		}
+	}
+	for _, family := range v8KeyFamilies {
+		if yamlPath(view, "api-keys."+family.current) != nil {
+			changed = removeConfigPath(root, family.old, false) || changed
+		}
+	}
+	return changed
+}
+
+// IsV8ConfigLayout identifies a validated document by its version or v8 paths.
+// Roots shared with the legacy runtime schema do not alone indicate v8.
+func IsV8ConfigLayout(root *yaml.Node) bool {
+	if root == nil || root.Kind != yaml.MappingNode {
+		return false
+	}
+	root = expandConfigAliases(root)
+	sections := v8AllowedRoots()
+	for _, shared := range []string{"api-keys", "plugins", "quota-exceeded", "routing", "client"} {
+		delete(sections, shared)
+	}
+	for _, shared := range forkV8Roots {
+		delete(sections, shared)
+	}
+	for i := 0; i < len(root.Content); i += 2 {
+		if root.Content[i].Value == "server" {
+			server := root.Content[i+1]
+			if server.Kind == yaml.MappingNode && len(server.Content) == 2 && directConfigKey(server, "server-id") == 0 {
+				continue
+			}
+		}
+		if sections[root.Content[i].Value] {
+			return true
+		}
+	}
+	if keys := yamlPath(root, "api-keys"); keys != nil && keys.Kind == yaml.MappingNode {
+		return true
+	}
+	paths := append(append(append([]configPath(nil), v8Paths...), v8StructPaths...), v8Aliases...)
+	for _, path := range paths {
+		if path.old != path.current && yamlPath(root, path.current) != nil {
+			return true
+		}
+		if strings.HasPrefix(path.old, "providers.") && yamlPath(root, path.old) != nil {
+			return true
+		}
+		if path.old != path.current && strings.HasPrefix(path.current, "routing.") {
+			child, _, _ := strings.Cut(strings.TrimPrefix(path.current, "routing."), ".")
+			if yamlPath(root, "routing."+child) != nil {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func v8AllowedRoots() map[string]bool {
-	allowed := map[string]bool{"config-version": true, "api-keys": true, "plugins": true, "quota-exceeded": true}
+	allowed := map[string]bool{"models": true, "config-version": true, "api-keys": true, "plugins": true, "quota-exceeded": true, "client": true}
 	for _, path := range v8Paths {
 		section, _, _ := strings.Cut(path.current, ".")
 		allowed[section] = true
@@ -440,6 +781,121 @@ func SetV8MigrationWarnFunc(fn func(section, msg string)) {
 	v8WarnFunc = fn
 }
 
+// WarnUnrecognizedV8Sections logs migration warnings for configuration sections
+// that were commented out during v8 migration.
+func WarnUnrecognizedV8Sections(sections []ArchivedV8Section) {
+	for _, section := range sections {
+		warnUnrecognizedV8Section(section.Section)
+	}
+}
+
+// ValidateV8ConfigArchives rejects secret-bearing archives from a temporary
+// projection if the edited file would keep them.
+func ValidateV8ConfigArchives(data []byte, sections []ArchivedV8Section) error {
+	if !slices.ContainsFunc(sections, func(section ArchivedV8Section) bool { return section.containsPlaintext }) {
+		return nil
+	}
+	if codec := configUTF16Encoding(data); codec != nil {
+		decoded, errDecode := codec.NewDecoder().Bytes(data)
+		if errDecode != nil {
+			return errDecode
+		}
+		data = decoded
+	}
+	source := strings.ReplaceAll(string(data), "\r\n", "\n")
+	// Check potential comment text in the entire final stream, including inline
+	// and unattached comments. Match only complete known encodings, even if an
+	// edit wrapped the binary value across comment lines.
+	var comments strings.Builder
+	for line := range strings.FieldsFuncSeq(source, isConfigLineBreak) {
+		if _, comment, ok := strings.Cut(line, "#"); ok {
+			comments.WriteString(stripConfigWhitespace(comment))
+		} else {
+			comments.WriteByte('\n')
+		}
+	}
+	commentText := comments.String()
+	for _, section := range sections {
+		if section.containsPlaintext && strings.Contains(source, section.Comment) {
+			return errConfigSaveOrphansSecret
+		}
+		for _, encoded := range section.encodedCopies {
+			if strings.Contains(commentText, encoded) {
+				return errConfigSaveOrphansSecret
+			}
+		}
+	}
+	return nil
+}
+
+// FilterArchivedV8Sections returns the subset of sections whose exact root-level
+// archived comment block is preserved in data.
+func FilterArchivedV8Sections(data []byte, sections []ArchivedV8Section) []ArchivedV8Section {
+	if len(sections) == 0 || len(data) == 0 {
+		return nil
+	}
+	normalized := bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n"))
+	dataLines := trimRightLines(strings.Split(string(normalized), "\n"))
+	var out []ArchivedV8Section
+	for _, archived := range sections {
+		commentLines := trimRightLines(strings.Split(archived.Comment, "\n"))
+		if containsLineSubsequence(dataLines, commentLines) {
+			out = append(out, archived)
+		}
+	}
+	return out
+}
+
+func trimRightLines(lines []string) []string {
+	out := make([]string, len(lines))
+	for i, line := range lines {
+		out[i] = strings.TrimRightFunc(line, unicode.IsSpace)
+	}
+	return out
+}
+
+func isIndentedCommentLine(line string) bool {
+	return strings.HasPrefix(line, "#  ") || strings.HasPrefix(line, "# \t") || strings.HasPrefix(line, "#\t")
+}
+
+func isBlankCommentLine(line string) bool {
+	return strings.HasPrefix(line, "#") && strings.TrimFunc(strings.TrimPrefix(line, "#"), unicode.IsSpace) == ""
+}
+
+func isCommentContinuationLine(line string) bool {
+	if isIndentedCommentLine(line) {
+		return true
+	}
+	return line == "# -" || strings.HasPrefix(line, "# - ") || strings.HasPrefix(line, "# -\t")
+}
+
+func containsLineSubsequence(haystack, needle []string) bool {
+	if len(needle) == 0 || len(needle) > len(haystack) {
+		return false
+	}
+	for i := 0; i <= len(haystack)-len(needle); i++ {
+		matched := true
+		for j := 0; j < len(needle); j++ {
+			if haystack[i+j] != needle[j] {
+				matched = false
+				break
+			}
+		}
+		if !matched {
+			continue
+		}
+		k := i + len(needle)
+		for k < len(haystack) && isBlankCommentLine(haystack[k]) {
+			k++
+		}
+		if k < len(haystack) && isCommentContinuationLine(haystack[k]) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
 func warnUnrecognizedV8Section(section string) {
 	msg := fmt.Sprintf("unrecognized configuration section %q commented out during v8 migration", section)
 	v8WarnMu.RLock()
@@ -452,9 +908,10 @@ func warnUnrecognizedV8Section(section string) {
 	log.Warn(msg)
 }
 
-func commentUnknownV8Sections(root *yaml.Node) error {
-	if err := commentUnknownV8Fields(root, root, v8AllowedRoots(), ""); err != nil {
-		return err
+func commentUnknownV8Sections(root *yaml.Node, plaintext map[string]bool) ([]ArchivedV8Section, error) {
+	warned, err := commentUnknownV8Fields(root, root, v8AllowedRoots(), "", plaintext)
+	if err != nil {
+		return nil, err
 	}
 
 	children := make(map[string]map[string]bool)
@@ -468,6 +925,7 @@ func commentUnknownV8Sections(root *yaml.Node) error {
 			children[parent][parts[i]] = true
 		}
 	}
+	children["server"]["server-id"] = true
 	// Some structs already live at their v8 path and therefore have no remap entry.
 	allowedRoots := v8AllowedRoots()
 	var includeNative func(reflect.Type, string)
@@ -505,27 +963,30 @@ func commentUnknownV8Sections(root *yaml.Node) error {
 		if node == nil || node.Kind != yaml.MappingNode || children[path] == nil {
 			return nil
 		}
-		if err := commentUnknownV8Fields(node, root, children[path], path); err != nil {
-			return err
+		nestedWarned, errFields := commentUnknownV8Fields(node, root, children[path], path, plaintext)
+		if errFields != nil {
+			return errFields
 		}
+		warned = append(warned, nestedWarned...)
 		for i := 0; i+1 < len(node.Content); i += 2 {
 			child := path + "." + node.Content[i].Value
-			if err := walk(node.Content[i+1], child); err != nil {
-				return err
+			if errWalk := walk(node.Content[i+1], child); errWalk != nil {
+				return errWalk
 			}
 		}
 		return nil
 	}
 	for i := 0; i+1 < len(root.Content); i += 2 {
-		if err := walk(root.Content[i+1], root.Content[i].Value); err != nil {
-			return err
+		if errWalk := walk(root.Content[i+1], root.Content[i].Value); errWalk != nil {
+			return nil, errWalk
 		}
 	}
-	return nil
+	return warned, nil
 }
 
-func commentUnknownV8Fields(node *yaml.Node, archive *yaml.Node, allowed map[string]bool, path string) error {
+func commentUnknownV8Fields(node *yaml.Node, archive *yaml.Node, allowed map[string]bool, path string, plaintext map[string]bool) ([]ArchivedV8Section, error) {
 	var comments []string
+	var warned []ArchivedV8Section
 	for i := 0; i+1 < len(node.Content); {
 		key := node.Content[i].Value
 		if allowed[key] {
@@ -536,23 +997,44 @@ func commentUnknownV8Fields(node *yaml.Node, archive *yaml.Node, allowed map[str
 		if path != "" {
 			section = path + "." + key
 		}
-		warnUnrecognizedV8Section(section)
 		keyNode := *node.Content[i]
 		keyNode.Value = section
 		entry := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Content: []*yaml.Node{&keyNode, node.Content[i+1]}}
+		// Check decoded values while the YAML tags are still available. Once
+		// archived, an encoded copy need not contain the secret's own encoding.
+		archived := ArchivedV8Section{Section: section}
+		inspectV8Archive(entry, plaintext, &archived)
 		data, errMarshal := yaml.Marshal(entry)
 		if errMarshal != nil {
-			return errMarshal
+			return nil, errMarshal
 		}
 		text := strings.TrimSuffix(string(data), "\n")
-		comments = append(comments, "# "+strings.ReplaceAll(text, "\n", "\n# "))
+		commentBlock := "# " + strings.ReplaceAll(text, "\n", "\n# ")
+		archived.Comment = commentBlock
+		warned = append(warned, archived)
+		comments = append(comments, commentBlock)
 		node.Content = append(node.Content[:i], node.Content[i+2:]...)
 	}
 	// Archive at the root so deleting a neighboring nested field cannot drop it.
 	if len(comments) > 0 {
 		archive.FootComment = strings.TrimSpace(archive.FootComment + "\n" + strings.Join(comments, "\n"))
 	}
-	return nil
+	return warned, nil
+}
+
+func inspectV8Archive(node *yaml.Node, plaintext map[string]bool, archived *ArchivedV8Section) {
+	if len(plaintext) == 0 {
+		return
+	}
+	if !isConfigNullScalar(node) && containsConfigScalarSecret(node, plaintext) {
+		archived.containsPlaintext = true
+		if node.ShortTag() == "!!binary" {
+			archived.encodedCopies = append(archived.encodedCopies, stripConfigWhitespace(node.Value))
+		}
+	}
+	for _, child := range node.Content {
+		inspectV8Archive(child, plaintext, archived)
+	}
 }
 
 // The deprecated allow flag is the inverse of disable-private-remote-ips.
@@ -597,9 +1079,9 @@ func restoreV8Layout(root, layout *yaml.Node, original []byte, generated *yaml.N
 		if value == nil {
 			continue
 		}
-		copy := deepCopyNode(value)
+		copy := copyYAMLPathValue(root, path.old)
 		deleteYAMLPath(root, path.old)
-		setYAMLPath(root, path.current, copy)
+		setYAMLPathWithComments(root, path.current, copy)
 	}
 	var baseline *yaml.Node
 	for _, family := range v8KeyFamilies {
@@ -661,7 +1143,7 @@ func preserveV8Comments(dst, src *yaml.Node) {
 // Expand aliases and YAML merge keys before moving paths. Keeping an alias to a
 // removed legacy anchor would produce an unreadable file, and updating a shared
 // anchor in place could unintentionally change an unrelated setting.
-// Callers first decode the document so yaml.v3 rejects cyclic/invalid aliases.
+// Callers must validate the complete alias graph before expansion.
 func expandConfigAliases(node *yaml.Node) *yaml.Node {
 	if node.Kind == yaml.AliasNode {
 		return expandConfigAliases(node.Alias)
@@ -671,13 +1153,25 @@ func expandConfigAliases(node *yaml.Node) *yaml.Node {
 	copy.Content = make([]*yaml.Node, len(node.Content))
 	for i, child := range node.Content {
 		copy.Content[i] = expandConfigAliases(child)
+		if node.Kind == yaml.MappingNode && i%2 == 0 {
+			normalizeConfigKey(copy.Content[i], child.Kind == yaml.AliasNode)
+		}
 	}
 	if copy.Kind != yaml.MappingNode {
 		return &copy
 	}
+	var keys map[string]bool
 	for i := 0; i < len(copy.Content); i += 2 {
-		if copy.Content[i].Tag != "!!merge" {
+		if !isConfigMergeKey(copy.Content[i]) {
 			continue
+		}
+		if keys == nil {
+			keys = make(map[string]bool, len(copy.Content)/2)
+			for j := 0; j < len(copy.Content); j += 2 {
+				if !isConfigMergeKey(copy.Content[j]) {
+					keys[copy.Content[j].Value] = true
+				}
+			}
 		}
 		merge := copy.Content[i+1]
 		copy.Content = append(copy.Content[:i], copy.Content[i+2:]...)
@@ -687,8 +1181,10 @@ func expandConfigAliases(node *yaml.Node) *yaml.Node {
 		}
 		for _, mapping := range mappings {
 			for j := 0; j < len(mapping.Content); j += 2 {
-				if findMapKeyIndex(&copy, mapping.Content[j].Value) < 0 {
+				key := mapping.Content[j].Value
+				if !keys[key] {
 					copy.Content = append(copy.Content, mapping.Content[j], mapping.Content[j+1])
+					keys[key] = true
 				}
 			}
 		}
@@ -700,22 +1196,30 @@ func expandConfigAliases(node *yaml.Node) *yaml.Node {
 // ValidateV8Config accepts only the v8 layout in management writes.
 // Plugin-owned configuration remains extensible through its existing decoder.
 func ValidateV8Config(data []byte) error {
-	var doc yaml.Node
-	if err := yaml.Unmarshal(data, &doc); err != nil {
+	docs, err := decodeConfigStream(data)
+	if err != nil {
 		return err
 	}
-	if len(doc.Content) == 0 {
+	if len(docs) == 0 {
 		return fmt.Errorf("empty config")
 	}
-	root := doc.Content[0]
+	root := docs[0].Content[0]
+	if _, errID := configuredServerID(root); errID != nil {
+		return errID
+	}
 	flat, err := flattenV8(root)
 	if err != nil {
 		return err
 	}
 	root = expandConfigAliases(root)
 	allowedRoots := v8AllowedRoots()
-	for _, path := range v8Paths {
+	for _, path := range append(append([]configPath(nil), v8Paths...), v8Aliases...) {
 		if legacyPath(root, path.old) != nil {
+			return fmt.Errorf("legacy field %s is not accepted by v8; use %s", path.old, path.current)
+		}
+	}
+	for _, path := range v8SharedStructPaths {
+		if value := legacyPath(root, path.old); value != nil && (path.old != "oauth.providers.claude" || value.Tag == "!!null" || (value.Kind == yaml.MappingNode && len(value.Content) == 0)) {
 			return fmt.Errorf("legacy field %s is not accepted by v8; use %s", path.old, path.current)
 		}
 	}
@@ -738,6 +1242,7 @@ func ValidateV8Config(data []byte) error {
 			}
 		}
 	}
+	deleteYAMLPath(flat, "server.server-id")
 	deleteYAMLPath(flat, "config-version")
 	// Empty struct containers are valid replacements. Only strip known structural
 	// paths; empty user maps (headers, aliases, plugin options) carry real values.
@@ -757,5 +1262,17 @@ func ValidateV8Config(data []byte) error {
 	decoder := yaml.NewDecoder(bytes.NewReader(encoded))
 	decoder.KnownFields(true)
 	var cfg legacyConfig
-	return decoder.Decode(&cfg)
+	if errDecode := decoder.Decode(&cfg); errDecode != nil {
+		return errDecode
+	}
+	if errModels := cfg.Models.Validate(); errModels != nil {
+		return errModels
+	}
+	if errAntigravity := cfg.Antigravity.Validate(); errAntigravity != nil {
+		return errAntigravity
+	}
+	if errKVStore := cfg.KVStore.Validate(); errKVStore != nil {
+		return errKVStore
+	}
+	return nil
 }

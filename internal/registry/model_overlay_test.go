@@ -148,14 +148,21 @@ func TestForkModelOverlayAppliedToRemoteRefresh(t *testing.T) {
 		_, _ = w.Write(embeddedModelsJSON)
 	}))
 	defer server.Close()
-	originalURLs := modelsURLs
-	t.Cleanup(func() { modelsURLs = originalURLs })
-	modelsURLs = []string{server.URL}
-
-	parsed, url := fetchModelsFromRemote(context.Background())
-	if parsed == nil || url != server.URL {
-		t.Fatalf("fetchModelsFromRemote() = %v, %q", parsed, url)
+	previous := getModels()
+	t.Cleanup(func() {
+		modelsCatalogStore.mu.Lock()
+		modelsCatalogStore.data = previous
+		modelsCatalogStore.mu.Unlock()
+	})
+	updater := catalogUpdater{
+		fetchWithSource: generalCatalogUpdater.fetchWithSource,
+		publish:         generalCatalogUpdater.publish,
 	}
+	status, err := updater.refreshOnDemand(context.Background(), server.URL, nil)
+	if err != nil || !status.Refreshed || status.Source != server.URL {
+		t.Fatalf("refresh catalog: status = %+v, error = %v", status, err)
+	}
+	parsed := getModels()
 	found := false
 	for _, model := range parsed.CodexPro {
 		if model != nil && model.ID == "gpt-5.4" {
