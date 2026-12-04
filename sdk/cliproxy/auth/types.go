@@ -103,6 +103,12 @@ type Auth struct {
 	Success int64 `json:"-"`
 	Failed  int64 `json:"-"`
 
+	// The sharing snapshots are immutable, so clones share them safely.
+	sharedProviderQuota *sharedProviderQuota
+	sharedQuotaHeaders  *sharingHeaderWindows
+	sharedQuotaRevision uint64
+	sharedQuotaSince    time.Time
+
 	recentRequests recentRequestRing `json:"-"`
 	indexAssigned  bool              `json:"-"`
 }

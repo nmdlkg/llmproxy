@@ -19,7 +19,7 @@ import (
 
 // forkRuntime owns every fork-specific server dependency: the tenancy service,
 // OTel usage export, the tenant user API handler, and the user-panel asset and
-// its update supervisor. Server keeps a single field and a few call sites so
+// its update supervisor, and the shared quota supervisor. Server keeps a single field and a few call sites so
 // upstream lifecycle edits in server.go and server_reload.go do not conflict
 // with fork code.
 //
@@ -36,8 +36,9 @@ type forkRuntime struct {
 	// userPanelAsset and userPanelSupervisor are instance-owned. The supervisor
 	// performs background update work; request handlers only read the configured
 	// local development file or verified release cache.
-	userPanelAsset      *userpanelasset.Manager
-	userPanelSupervisor *userpanelasset.Supervisor
+	userPanelAsset        *userpanelasset.Manager
+	userPanelSupervisor   *userpanelasset.Supervisor
+	sharedQuotaSupervisor *sharedQuotaSupervisor
 }
 
 // newForkRuntime initializes the tenancy service and OTel usage export. It must
@@ -60,6 +61,9 @@ func newForkRuntime(cfg *config.Config, configFilePath string, authManager *auth
 			log.WithError(errTenancy).Error("failed to initialize tenancy service")
 		} else {
 			f.tenancyService = tenancyService
+			if tenancyService != nil {
+				f.sharedQuotaSupervisor = newSharedQuotaSupervisor(authManager, cfg)
+			}
 		}
 	}
 	if options.otelUsageEnabled {
@@ -133,11 +137,17 @@ func (f *forkRuntime) startErr() error {
 // start launches background fork work for the lifetime of one Server.Start call
 // and returns the matching stop function.
 func (f *forkRuntime) start(ctx context.Context) func() {
-	if f == nil || f.userPanelSupervisor == nil {
+	if f == nil {
 		return func() {}
 	}
 	f.userPanelSupervisor.Start(ctx)
-	return f.userPanelSupervisor.Stop
+	f.sharedQuotaSupervisor.start(ctx)
+	return f.stopBackground
+}
+
+func (f *forkRuntime) stopBackground() {
+	f.sharedQuotaSupervisor.stop()
+	f.userPanelSupervisor.Stop()
 }
 
 // stop releases fork resources after the HTTP server is closed. It always runs.
@@ -147,9 +157,7 @@ func (f *forkRuntime) stop(ctx context.Context, errHTTPShutdown error) error {
 	if f == nil {
 		return nil
 	}
-	if f.userPanelSupervisor != nil {
-		f.userPanelSupervisor.Stop()
-	}
+	f.stopBackground()
 	var stopErrors []error
 	if f.otelUsageSink != nil {
 		if otelPlugin := f.otelUsageSink.detach(); otelPlugin != nil {
@@ -177,6 +185,7 @@ func (f *forkRuntime) reload(cfg *config.Config) {
 		return
 	}
 	noteOTelConfigReload()
+	f.sharedQuotaSupervisor.setConfig(cfg)
 	if f.tenancyService != nil {
 		if err := f.tenancyService.SetConfig(cfg.Tenancy); err != nil {
 			log.Errorf("failed to reconfigure tenancy quota: %v", err)

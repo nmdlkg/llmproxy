@@ -124,10 +124,10 @@ func (e *modelCooldownError) Error() string {
 	if modelName == "" {
 		modelName = "requested model"
 	}
-	message := fmt.Sprintf("All credentials for model %s are cooling down", modelName)
 	if e.provider != "" {
-		message = fmt.Sprintf("%s via provider %s", message, e.provider)
+		modelName = fmt.Sprintf("%s via provider %s", modelName, e.provider)
 	}
+	message := fmt.Sprintf("Proxy cooldown: all eligible credentials for model %s are cooling down", modelName)
 	resetSeconds := int(math.Ceil(e.resetIn.Seconds()))
 	if resetSeconds < 0 {
 		resetSeconds = 0
@@ -151,7 +151,7 @@ func (e *modelCooldownError) Error() string {
 	if e.cause != nil {
 		if causeText := ExtractUpstreamErrorSummary(e.cause.Error()); causeText != "" {
 			errorBody["last_upstream_error"] = causeText
-			message += fmt.Sprintf(" (last error: %s)", causeText)
+			message += fmt.Sprintf(" (last upstream error: %s)", causeText)
 			errorBody["message"] = message
 		}
 	}

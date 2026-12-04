@@ -119,6 +119,8 @@ class Run:
         self.save()
         write_json(self.config, {
             'host': '127.0.0.1', 'port': port, 'auth-dir': str(seed),
+            # Keep provider probes for synthetic credentials on loopback.
+            'proxy-url': 'http://127.0.0.1:1',
             'remote-management': {'disable-control-panel': True, 'disable-auto-update-panel': True},
             'openrouter': {'enabled': False},
             'tenancy': {

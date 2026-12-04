@@ -113,6 +113,10 @@ func (m *Manager) Register(ctx context.Context, auth *Auth) (*Auth, error) {
 	m.authEpochs[auth.ID]++
 	auth.RegistrationEpoch = m.authEpochs[auth.ID]
 	auth.Generation = 1
+	auth.sharedProviderQuota = nil
+	auth.sharedQuotaHeaders = nil
+	auth.sharedQuotaRevision = 0
+	auth.sharedQuotaSince = time.Time{}
 	authClone := auth.Clone()
 	m.auths[auth.ID] = authClone
 	m.mu.Unlock()
@@ -214,6 +218,16 @@ func (m *Manager) updateInternal(ctx context.Context, base, auth *Auth, mode upd
 		auth.Generation = existing.Generation + 1
 	} else {
 		auth.Generation++
+	}
+	auth.sharedQuotaRevision = existing.sharedQuotaRevision
+	auth.sharedProviderQuota = existing.sharedProviderQuota
+	auth.sharedQuotaHeaders = existing.sharedQuotaHeaders
+	auth.sharedQuotaSince = existing.sharedQuotaSince
+	if !sameSharedQuotaCredentials(existing, auth) {
+		auth.sharedQuotaRevision++
+		auth.sharedQuotaSince = time.Now()
+		auth.sharedProviderQuota = nil
+		auth.sharedQuotaHeaders = nil
 	}
 	cooldownStateChanged := false
 	if !existing.Disabled && existing.Status != StatusDisabled && !auth.Disabled && auth.Status != StatusDisabled {
@@ -384,6 +398,10 @@ func (m *Manager) Load(ctx context.Context) error {
 		m.authEpochs[auth.ID] = max(m.authEpochs[auth.ID], auth.RegistrationEpoch) + 1
 		auth.RegistrationEpoch = m.authEpochs[auth.ID]
 		auth.Generation = 1
+		auth.sharedProviderQuota = nil
+		auth.sharedQuotaHeaders = nil
+		auth.sharedQuotaRevision = 0
+		auth.sharedQuotaSince = time.Time{}
 		m.auths[auth.ID] = auth.Clone()
 	}
 

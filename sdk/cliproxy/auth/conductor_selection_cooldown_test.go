@@ -313,6 +313,17 @@ func TestSafeResponseHeaders_IncludesModelCooldownRetryAfter(t *testing.T) {
 	}
 }
 
+func TestModelCooldownErrorDistinguishesProxyFromUpstream(t *testing.T) {
+	t.Parallel()
+
+	cause := errors.New("rate_limit_error: This request would exceed your account's rate limit.")
+	err := newModelCooldownErrorWithCause("claude-sonnet-5-5", "claude", 15*time.Second, cause)
+	want := "Proxy cooldown: all eligible credentials for model claude-sonnet-5-5 via provider claude are cooling down (last upstream error: rate_limit_error: This request would exceed your account's rate limit.)"
+	if got := err.Error(); !strings.Contains(got, want) {
+		t.Fatalf("cooldown response = %s, want message %q", got, want)
+	}
+}
+
 func TestMixedUnavailableErrorLocked_GlobalModelErrorPriorityAcrossShards(t *testing.T) {
 	t.Parallel()
 

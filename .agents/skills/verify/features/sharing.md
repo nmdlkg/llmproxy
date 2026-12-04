@@ -36,7 +36,7 @@ For the browser journey, launch with the built panel as described in the skill. 
 {"type":"claude","email":"panel@verify.example.invalid","access_token":"synthetic-panel-fixture"}
 ```
 
-Turn sharing on and focus **Initial sharing cap**. Press Home, Right Arrow, and End to save 50%, 75%, and 100%. Wait for the save confirmation after each key. In **Overview**, expand **How this limit is composed** after each save. Expect **Shared credential contribution** of `$4.00`, `$6.00`, and `$8.00`. Return to **Credentials**, save 75%, turn sharing off, and refresh. Turn sharing on and read back 75%. Capture the slider and quota result without including the API key. Close the browser tab before cleanup.
+Focus **Initial sharing cap**. Press Home to save 0%. Check that the card has an inset shadow and shows **Only you**, then refresh to confirm 0% is saved. Press Right Arrow twice and End to save 50%, 75%, and 100%, waiting for confirmation after each key. In **Overview**, expand **How this limit is composed** after each save. Expect **Shared credential contribution** of `$0.00`, `$4.00`, `$6.00`, and `$8.00` for the four values. Capture the slider and quota result without including the API key. Close the browser tab before cleanup.
 
 ## Gotchas
 
