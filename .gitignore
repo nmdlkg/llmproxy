@@ -50,9 +50,11 @@ AGENTS.override.md
 .gemini/*
 .serena/*
 .agent/*
-.agents
 .pi
 .agents/*
+!.agents/skills/
+.agents/skills/*
+!.agents/skills/verify/
 .opencode/*
 .idea/*
 .beads/*
