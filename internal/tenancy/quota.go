@@ -26,6 +26,8 @@ type Credential struct {
 	AuthID   string
 	Provider string
 	PlanTier string
+	// ShareCapPercent is the configured share. Zero defaults to the legacy full share.
+	ShareCapPercent int
 }
 
 // CredentialResolver returns the owned and shared credentials that contribute
@@ -41,8 +43,9 @@ type Quota struct {
 	credentials CredentialResolver
 	now         func() time.Time
 
-	mu    sync.Mutex
-	cache map[string]quotaSnapshot
+	mu              sync.Mutex
+	cache           map[string]quotaSnapshot
+	cacheGeneration uint64
 }
 
 // SetConfig applies a hot-reloaded quota policy and invalidates cached snapshots.
@@ -60,7 +63,9 @@ func (q *Quota) SetConfig(cfg config.TenancyQuota) error {
 	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	q.cfg, q.window, q.cache = cfg, window, make(map[string]quotaSnapshot)
+	q.cfg, q.window = cfg, window
+	clear(q.cache)
+	q.cacheGeneration++
 	return nil
 }
 
@@ -68,6 +73,7 @@ type quotaSnapshot struct {
 	limit     int64
 	used      int64
 	oldest    time.Time
+	window    time.Duration
 	expiresAt time.Time
 }
 
@@ -129,10 +135,20 @@ func LimitFor(user User, credentials []Credential, cfg config.TenancyQuota) int6
 		if !exists {
 			contribution = plans["default"]
 		}
-		if contribution.NanoUSD() > 0 && limit > math.MaxInt64-contribution.NanoUSD() {
+		nanoUSD := contribution.NanoUSD()
+		switch capPercent := credential.ShareCapPercent; capPercent {
+		case 0, 100:
+		case 50, 75:
+			percent := int64(capPercent)
+			// Scale the quotient and remainder separately to avoid overflow.
+			nanoUSD = nanoUSD/100*percent + nanoUSD%100*percent/100
+		default:
+			continue
+		}
+		if nanoUSD > 0 && limit > math.MaxInt64-nanoUSD {
 			return math.MaxInt64
 		}
-		limit += contribution.NanoUSD()
+		limit += nanoUSD
 	}
 	return limit
 }
@@ -165,15 +181,18 @@ func (q *Quota) Composition(userID string) (LimitComposition, error) {
 			return LimitComposition{}, fmt.Errorf("tenancy quota: resolve credentials: %w", errCredentials)
 		}
 	}
-	total := LimitFor(*user, credentials, q.cfg)
-	base := LimitFor(*user, nil, q.cfg)
+	q.mu.Lock()
+	cfg := q.cfg
+	q.mu.Unlock()
+	total := LimitFor(*user, credentials, cfg)
+	base := LimitFor(*user, nil, cfg)
 	contribution := total - base
 	if contribution < 0 {
 		contribution = 0
 	}
 	contributing := 0
 	for _, credential := range credentials {
-		if LimitFor(*user, []Credential{credential}, q.cfg) > base {
+		if LimitFor(*user, []Credential{credential}, cfg) > base {
 			contributing++
 		}
 	}
@@ -224,9 +243,9 @@ func (q *Quota) Check(userID string) (allowed bool, retryAfter time.Duration) {
 
 	now := q.now().UTC()
 	if snapshot.oldest.IsZero() {
-		return false, q.window
+		return false, snapshot.window
 	}
-	retryAfter = snapshot.oldest.Add(q.window).Sub(now)
+	retryAfter = snapshot.oldest.Add(snapshot.window).Sub(now)
 	if retryAfter <= 0 {
 		retryAfter = time.Second
 	}
@@ -237,6 +256,7 @@ func (q *Quota) Check(userID string) (allowed bool, retryAfter time.Duration) {
 func (q *Quota) Invalidate(userIDs ...string) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	q.cacheGeneration++
 	if len(userIDs) == 0 {
 		clear(q.cache)
 		return
@@ -253,6 +273,7 @@ func (q *Quota) load(userID string) (quotaSnapshot, error) {
 		q.mu.Unlock()
 		return snapshot, nil
 	}
+	cfg, window, generation := q.cfg, q.window, q.cacheGeneration
 	q.mu.Unlock()
 
 	user, errUser := q.store.GetUser(userID)
@@ -267,7 +288,7 @@ func (q *Quota) load(userID string) (quotaSnapshot, error) {
 			return quotaSnapshot{}, fmt.Errorf("tenancy quota: resolve credentials: %w", errCredentials)
 		}
 	}
-	since := now.Add(-q.window)
+	since := now.Add(-window)
 	used, errUsed := q.store.UsedUnits(context.Background(), userID, since)
 	if errUsed != nil {
 		return quotaSnapshot{}, fmt.Errorf("tenancy quota: sum usage: %w", errUsed)
@@ -277,13 +298,16 @@ func (q *Quota) load(userID string) (quotaSnapshot, error) {
 		return quotaSnapshot{}, fmt.Errorf("tenancy quota: find oldest usage: %w", errOldest)
 	}
 	snapshot := quotaSnapshot{
-		limit:     LimitFor(*user, credentials, q.cfg),
+		limit:     LimitFor(*user, credentials, cfg),
 		used:      used,
 		oldest:    oldest,
+		window:    window,
 		expiresAt: now.Add(q.cacheTTL),
 	}
 	q.mu.Lock()
-	q.cache[userID] = snapshot
+	if q.cacheGeneration == generation {
+		q.cache[userID] = snapshot
+	}
 	q.mu.Unlock()
 	return snapshot, nil
 }

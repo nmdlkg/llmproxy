@@ -683,3 +683,19 @@ func TestObserveResponseHeadersKeepsPrimaryWhenTruncatingAdditional(t *testing.T
 		t.Fatalf("snapshot size = %d, want %d", len(quota.Signals), maxQuotaSignalHeaders)
 	}
 }
+
+func TestQuotaStateIgnoresOlderResponseHeaders(t *testing.T) {
+	newer := time.Unix(124, 0)
+	headers := http.Header{}
+	headers.Set("Anthropic-Ratelimit-Unified-7d-Utilization", "0.9")
+	var quota QuotaState
+	quota.ObserveResponseHeadersForProvider("claude", headers, newer)
+
+	headers.Set("Anthropic-Ratelimit-Unified-7d-Utilization", "0.5")
+	if quota.ObserveResponseHeadersForProvider("claude", headers, newer.Add(-time.Second)) {
+		t.Fatal("older response replaced the provider quota observation")
+	}
+	if quota.Signals["Anthropic-Ratelimit-Unified-7d-Utilization"] != "0.9" {
+		t.Fatal("newer weekly utilization disappeared")
+	}
+}

@@ -122,13 +122,23 @@ func (h *Handler) PatchCredential(c *gin.Context) {
 		return
 	}
 	for field := range request {
-		if field != "shared" && field != "disabled" && field != "note" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "only shared, disabled, and note may be updated"})
+		switch field {
+		case "shared", coreauth.ShareCapPercentMetadataKey, "disabled", "note":
+		default:
+			c.JSON(http.StatusBadRequest, gin.H{"error": "only shared, share_cap_percent, disabled, and note may be updated"})
 			return
 		}
 	}
 	if auth.Metadata == nil {
 		auth.Metadata = make(map[string]any)
+	}
+	if raw, exists := request[coreauth.ShareCapPercentMetadataKey]; exists {
+		var shareCap coreauth.ShareCapPercent
+		if errUnmarshal := json.Unmarshal(raw, &shareCap); errUnmarshal != nil || !shareCap.Valid() {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "share_cap_percent must be 50, 75, or 100"})
+			return
+		}
+		auth.Metadata[coreauth.ShareCapPercentMetadataKey] = int(shareCap)
 	}
 	if auth.Attributes == nil {
 		auth.Attributes = make(map[string]string)
@@ -411,11 +421,12 @@ func credentialResponse(auth *coreauth.Auth) gin.H {
 		return nil
 	}
 	response := gin.H{
-		"id":       auth.ID,
-		"name":     auth.FileName,
-		"provider": auth.Provider,
-		"disabled": auth.Disabled,
-		"shared":   metadataBool(auth.Metadata, auth.Attributes, "shared"),
+		"id":                                auth.ID,
+		"name":                              auth.FileName,
+		"provider":                          auth.Provider,
+		"disabled":                          auth.Disabled,
+		"shared":                            auth.Shared(),
+		coreauth.ShareCapPercentMetadataKey: auth.ShareCapPercent(),
 	}
 	if email, ok := auth.Metadata["email"].(string); ok && strings.TrimSpace(email) != "" {
 		response["email"] = strings.TrimSpace(email)
@@ -424,16 +435,4 @@ func credentialResponse(auth *coreauth.Auth) gin.H {
 		response["note"] = strings.TrimSpace(note)
 	}
 	return response
-}
-
-func metadataBool(metadata map[string]any, attributes map[string]string, key string) bool {
-	if value, ok := metadata[key].(bool); ok {
-		return value
-	}
-	if value, ok := metadata[key].(string); ok {
-		parsed, errParse := strconv.ParseBool(strings.TrimSpace(value))
-		return errParse == nil && parsed
-	}
-	parsed, errParse := strconv.ParseBool(strings.TrimSpace(attributes[key]))
-	return errParse == nil && parsed
 }

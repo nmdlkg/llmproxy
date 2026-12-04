@@ -10,8 +10,8 @@ const DefaultUserPanelGitHubRepository = "https://github.com/nmdlkg/CLIProxyAPI-
 // and quota-window-aware credential balancing.
 //
 // Credential ownership itself is not stored here: it lives in the auth file JSON as the
-// top-level keys "owner_user_id", "shared", and "contribution_tier", which every auth
-// store backend round-trips unchanged.
+// top-level keys "owner_user_id", "shared", "share_cap_percent", and
+// "contribution_tier", which auth store backends round-trip.
 type TenancyConfig struct {
 	// Enabled turns on multi-user mode. When false, behavior is unchanged.
 	Enabled bool `yaml:"enabled" json:"enabled"`
@@ -63,8 +63,9 @@ type TenancyQuota struct {
 	BaseUSD map[string]USDLimit `yaml:"base-usd,omitempty" json:"base-usd,omitempty"`
 
 	// ContributionUSD maps provider -> plan tier -> additional USD per
-	// contributed credential. Human config uses decimal USD; values are
-	// nano-USD integers after decode. "default" applies when the plan is unknown.
+	// contributed credential at full sharing. The saved sharing cap scales this
+	// amount. Human config uses decimal USD. Values are nano-USD integers after
+	// decode. "default" applies when the plan is unknown.
 	ContributionUSD map[string]map[string]USDLimit `yaml:"contribution-usd,omitempty" json:"contribution-usd,omitempty"`
 
 	// ModelPriceOverrides maps a local model name to prices in $ per 1M tokens.

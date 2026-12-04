@@ -1,25 +1,32 @@
 # Tenancy scheduler plugin
 
-This independently built CLIProxyAPI native plugin applies a best-effort sharing
-policy to local credential selection and, optionally, a quota-aware utility
-optimizer (Linear AX-7). It uses the existing `scheduler.pick` and `usage.handle`
-C ABI methods. It does not override the host's fallback behavior.
+This CLIProxyAPI native plugin selects among credentials the host offers. Its
+optional quota optimizer uses the `scheduler.pick` and `usage.handle` C ABI
+methods.
 
 ## Policy
 
-| Credential metadata | Normal plugin selection |
+| Offered candidate | Plugin eligibility |
 | --- | --- |
+| Credential belongs to the requester | Eligible |
 | `shared: true` | Eligible |
 | `shared: false` | Excluded |
 | Owner present, sharing flag missing | Excluded |
-| No owner and no sharing flag (ordinary administrator credential) | Eligible |
+| Owner and sharing flag both missing | Eligible |
 
-Legacy string values `"true"` and `"false"` are also supported. Among eligible
-candidates, the plugin rotates with the host's smooth weighted round-robin
-(sorted IDs, one concurrency-safe global state), so a 3:1 weight yields
-`a, a, b, a`. There is no owner-only exception: an unshared credential is excluded even
-for its owner when the plugin handles selection. Each call reads the current
-candidate snapshot, so changing the flag requires no plugin restart.
+The host limits user-owned credentials before the plugin can select them.
+Owners can use their credentials subject to the ordinary routing checks.
+Other requests need sharing enabled and a weekly Claude or Codex quota
+observation from the last 30 minutes. For each reported account-wide 7-day
+or 5-hour window, the host subtracts the owner's reserve from the provider's
+observed remaining quota. The reserve starts at
+`100% - share_cap_percent` and falls in proportion to time left until reset.
+The host waits for a new observation after reset. Legacy settings use a
+100% cap, and turning sharing off preserves the selected cap.
+
+The plugin rotates eligible candidates with smooth weighted round-robin.
+A 3:1 weight yields `a, a, b, a`. Each call uses the current candidate
+snapshot.
 
 ## Credential weights
 
@@ -34,19 +41,14 @@ cost, and admissibility still decide when candidates differ materially. Pools
 whose candidates all share one weight keep the pure optimizer decision.
 
 When no eligible candidate is supplied, the plugin returns `Handled: false`.
-**The host may then select an unshared credential.** Because the host only
-excludes weight-0 credentials under `weighted-round-robin`, the plugin serves
-that fallback itself whenever a weight-0 candidate was offered: it rotates over
-the highest tier of the remaining candidates, or rejects with
-`auth_unavailable` when every candidate has a non-positive weight. Disabling/unloading the
-plugin, plugin panic recovery, or a higher-priority scheduler can also leave
-selection to the host. This is intentionally not an access isolation boundary.
+The host fallback keeps the same owner and quota checks. When the plugin
+receives a weight-0 candidate, it handles the fallback itself using the
+highest tier of the offered positive-weight candidates. It rejects with
+`auth_unavailable` when every candidate has a non-positive weight.
 
-The host prefilters candidates by provider, model support, disabled state,
-cooldown, pinned ID, attempted IDs, and highest available priority. The plugin
-cannot see shared candidates in lower priority tiers. If a pinned credential or
-every candidate in the highest tier is unshared, normal fallback applies. Home
-dispatch uses its own selection path and is outside this plugin's scope.
+The host also checks provider, model support, disabled state, cooldown, pinned
+ID, attempted IDs, and priority before offering candidates. Home dispatch
+selects credentials in the Home control plane.
 
 In `legacy` and `shadow` modes the plugin uses its own simple rotation, not the
 built-in scheduler's websocket preference, preferred-auth first pass, or
@@ -388,10 +390,10 @@ Host connections, all listed in `docs/fork-patches.md`:
 
 - `schedulerAuthCandidates` in `sdk/cliproxy/auth/conductor_selection.go`
   populates candidate metadata through `schedulerCandidateMetadata`. It copies
-  only scalar `owner_user_id` and `shared` fields plus an opaque
+  scalar `owner_user_id` and `shared` fields plus an opaque
   `account_identity` hash of `account_id` combined with `email` (or `sub`),
-  so seats of one Codex workspace stay distinct. Tokens and arbitrary
-  credential metadata are not exposed.
+  so seats of one Codex workspace stay distinct. The host adds
+  `owned_by_requester` when the authenticated tenant owns the credential.
 - `tenancy.balancing.disabled` (default `false`) turns off the host urgency
   bonus for optimizer mode.
 

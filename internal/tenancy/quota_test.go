@@ -3,6 +3,7 @@ package tenancy
 import (
 	"context"
 	"errors"
+	"math"
 	"testing"
 	"time"
 
@@ -75,6 +76,37 @@ func TestLimitFor(t *testing.T) {
 			t.Parallel()
 			if got := LimitFor(test.user, test.credentials, cfg); got != test.want {
 				t.Fatalf("LimitFor() = %d, want %d", got, test.want)
+			}
+		})
+	}
+}
+
+func TestLimitForScalesSharedCredit(t *testing.T) {
+	t.Parallel()
+
+	for _, test := range []struct {
+		name       string
+		capPercent int
+		amount     config.USDLimit
+		want       int64
+	}{
+		{name: "legacy", amount: 101, want: 102},
+		{name: "half rounds down", capPercent: 50, amount: 101, want: 51},
+		{name: "three quarters round down", capPercent: 75, amount: 101, want: 76},
+		{name: "full", capPercent: 100, amount: 101, want: 102},
+		{name: "large amount", capPercent: 75, amount: math.MaxInt64, want: 6_917_529_027_641_081_856},
+		{name: "saturated total", capPercent: 100, amount: math.MaxInt64, want: math.MaxInt64},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			cfg := config.TenancyQuota{
+				BaseUSD: map[string]config.USDLimit{"default": 1},
+				ContributionUSD: map[string]map[string]config.USDLimit{
+					"codex": {"pro": test.amount},
+				},
+			}
+			credentials := []Credential{{Provider: "codex", PlanTier: "pro", ShareCapPercent: test.capPercent}}
+			if got := LimitFor(User{}, credentials, cfg); got != test.want {
+				t.Errorf("LimitFor() = %d, want %d", got, test.want)
 			}
 		})
 	}

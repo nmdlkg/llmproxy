@@ -221,6 +221,9 @@ func (m *Manager) updateInternal(ctx context.Context, base, auth *Auth, mode upd
 			auth.ModelStates = existing.ModelStates
 		}
 		credChanged := CredentialsChanged(existing, auth)
+		if !credChanged {
+			auth.Quota = mergeQuotaObservation(auth.Quota, existing.Quota)
+		}
 		if credChanged {
 			if hasUnauthorizedAuthFailure(existing) || (auth.LastError != nil && isUnauthorizedError(auth.LastError)) {
 				auth.Unavailable = false

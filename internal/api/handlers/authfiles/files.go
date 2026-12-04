@@ -132,20 +132,7 @@ func WriteAuthFile(ctx context.Context, cfg *config.Config, manager *coreauth.Ma
 
 // OwnerUserID returns ownership only from the stored auth record.
 func OwnerUserID(auth *coreauth.Auth) string {
-	if auth == nil {
-		return ""
-	}
-	if auth.Metadata != nil {
-		if value, ok := auth.Metadata["owner_user_id"].(string); ok {
-			if owner := strings.TrimSpace(value); owner != "" {
-				return owner
-			}
-		}
-	}
-	if auth.Attributes == nil {
-		return ""
-	}
-	return strings.TrimSpace(auth.Attributes["owner_user_id"])
+	return auth.OwnerUserID()
 }
 
 // AuthPath returns the stored backing path for an auth record.

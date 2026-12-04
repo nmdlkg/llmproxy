@@ -17,6 +17,7 @@ func TestSharingPolicy(t *testing.T) {
 		{"administrator", nil, true},
 		{"administrator explicitly off", map[string]any{"shared": false}, false},
 		{"owned private", map[string]any{"owner_user_id": "u1", "shared": false}, false},
+		{"requester owns private credential", map[string]any{"owner_user_id": "u1", "shared": false, "owned_by_requester": true}, true},
 		{"owned shared", map[string]any{"owner_user_id": "u1", "shared": true}, true},
 		{"owned missing flag", map[string]any{"owner_user_id": "u1"}, false},
 		{"legacy string true", map[string]any{"shared": "true"}, true},

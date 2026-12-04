@@ -2,6 +2,7 @@ package tenancy
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -102,6 +103,49 @@ func TestQuotaInvalidateDropsCachedSnapshot(t *testing.T) {
 	}
 }
 
+func TestQuotaInvalidatePreventsStaleShareCreditFromBeingCached(t *testing.T) {
+	store := newTestStore(t)
+	user := createScenarioUser(t, store, "u_share_cache")
+	cfg := config.TenancyQuota{
+		ContributionUSD: map[string]map[string]config.USDLimit{"codex": {"pro": 100}},
+	}
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var calls atomic.Int32
+	quota, errQuota := NewQuota(store, cfg, func(string) ([]Credential, error) {
+		capPercent := 50
+		if calls.Add(1) == 1 {
+			capPercent = 100
+			close(started)
+			<-release
+		}
+		return []Credential{{Provider: "codex", PlanTier: "pro", ShareCapPercent: capPercent}}, nil
+	})
+	if errQuota != nil {
+		t.Fatalf("NewQuota() error = %v", errQuota)
+	}
+	now := time.Date(2026, 8, 18, 12, 0, 0, 0, time.UTC)
+	quota.now = func() time.Time { return now }
+	done := make(chan error, 1)
+	go func() {
+		_, errLimit := quota.Limit(user.ID)
+		done <- errLimit
+	}()
+	select {
+	case <-started:
+	case errLimit := <-done:
+		t.Fatalf("Limit() returned before resolving credentials, error = %v", errLimit)
+	}
+	quota.Invalidate(user.ID)
+	close(release)
+	if errLimit := <-done; errLimit != nil {
+		t.Fatalf("in-flight Limit() error = %v", errLimit)
+	}
+	if limit, errLimit := quota.Limit(user.ID); errLimit != nil || limit != 50 {
+		t.Fatalf("Limit() after Invalidate() = %d, %v, want 50, nil", limit, errLimit)
+	}
+}
+
 func TestQuotaCompositionSeparatesBaseFromContribution(t *testing.T) {
 	store := newTestStore(t)
 	user := createScenarioUser(t, store, "u_comp")
@@ -112,7 +156,7 @@ func TestQuotaCompositionSeparatesBaseFromContribution(t *testing.T) {
 			"codex": {"pro": 20},
 		},
 	}
-	credentials := []Credential{{AuthID: "codex-1", Provider: "codex", PlanTier: "pro"}}
+	credentials := []Credential{{AuthID: "codex-1", Provider: "codex", PlanTier: "pro", ShareCapPercent: 75}}
 	quota, errQuota := NewQuota(store, cfg, func(string) ([]Credential, error) { return credentials, nil })
 	if errQuota != nil {
 		t.Fatalf("NewQuota() error = %v", errQuota)
@@ -125,8 +169,8 @@ func TestQuotaCompositionSeparatesBaseFromContribution(t *testing.T) {
 	if composition.BaseNanoUSD != config.USDLimit(5).NanoUSD() {
 		t.Errorf("base = %d, want %d", composition.BaseNanoUSD, config.USDLimit(5).NanoUSD())
 	}
-	if composition.ContributionNanoUSD != config.USDLimit(20).NanoUSD() {
-		t.Errorf("contribution = %d, want %d", composition.ContributionNanoUSD, config.USDLimit(20).NanoUSD())
+	if composition.ContributionNanoUSD != config.USDLimit(15).NanoUSD() {
+		t.Errorf("contribution = %d, want %d", composition.ContributionNanoUSD, config.USDLimit(15).NanoUSD())
 	}
 	if composition.TotalNanoUSD != composition.BaseNanoUSD+composition.ContributionNanoUSD {
 		t.Errorf("total = %d, want base + contribution", composition.TotalNanoUSD)
