@@ -998,7 +998,9 @@ func (m *Manager) MarkResult(ctx context.Context, result Result) {
 		auth.UpdatedAt = now
 
 		if !result.SkipQuotaObservation {
-			auth.Quota.ObserveResponseHeadersForProvider(result.Provider, responseHeaders, quotaObservedAt)
+			if auth.Quota.ObserveResponseHeadersForProvider(result.Provider, responseHeaders, quotaObservedAt) && auth.canProbeSharedProviderQuota() {
+				auth.sharedQuotaHeaders = auth.readSharingQuotaHeaders()
+			}
 			if modelState != nil {
 				modelState.Quota.ObserveResponseHeadersForProvider(result.Provider, responseHeaders, quotaObservedAt)
 			}

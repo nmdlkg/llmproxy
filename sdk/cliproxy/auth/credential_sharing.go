@@ -81,6 +81,14 @@ type sharingWindow struct {
 	usedFraction float64
 }
 
+func (w sharingWindow) isCurrent(now time.Time) bool {
+	return w.resetAt.After(now) && w.usedFraction >= 0 && w.usedFraction <= 1
+}
+
+func currentSharingObservation(observedAt, now time.Time) bool {
+	return !observedAt.IsZero() && !now.Before(observedAt) && now.Sub(observedAt) <= sharingObservationMaxAge
+}
+
 func (w sharingWindow) hasSurplus(cap ShareCapPercent, now time.Time) bool {
 	untilReset := w.resetAt.Sub(now)
 	if untilReset <= 0 || !(w.usedFraction >= 0 && w.usedFraction < 1) {
@@ -107,25 +115,86 @@ func (a *Auth) allowsSharing(userID string, now time.Time) bool {
 		return false
 	}
 
+	var weekly, short sharingWindow
+	var activeObservedAt, shortObservedAt time.Time
+	if quota := a.sharedProviderQuota; quota != nil {
+		short, shortObservedAt = quota.short, quota.shortObservedAt
+		if currentSharingObservation(quota.observedAt, now) {
+			activeObservedAt = quota.observedAt
+			weekly = quota.weekly
+		}
+	}
+	if passive := a.readSharingQuotaHeaders(); passive != nil {
+		if passive.invalid && passive.isCurrent(now, activeObservedAt) {
+			return false
+		}
+		if passive.weekly.isCurrent(now, activeObservedAt) {
+			weekly = passive.weekly.window
+		}
+		if !passive.short.observedAt.Before(shortObservedAt) && !passive.short.observedAt.IsZero() {
+			short, shortObservedAt = passive.short.window, passive.short.observedAt
+		}
+	}
+	return weekly.hasSurplus(cap, now) && (short.period == 0 ||
+		(currentSharingObservation(shortObservedAt, now) && short.hasSurplus(cap, now)))
+}
+
+// Passive signals are retained per period for sharing. A later short-only
+// response cannot erase a newer weekly watermark and revive older surplus.
+type sharingHeaderWindows struct {
+	observedAt time.Time
+	invalid    bool
+	weekly     sharingWindowObservation
+	short      sharingWindowObservation
+}
+
+type sharingWindowObservation struct {
+	observedAt time.Time
+	window     sharingWindow
+}
+
+func (q sharingHeaderWindows) isCurrent(now, since time.Time) bool {
+	return currentSharingObservation(q.observedAt, now) && !q.observedAt.Before(since)
+}
+
+func (o sharingWindowObservation) isCurrent(now, since time.Time) bool {
+	return currentSharingObservation(o.observedAt, now) && !o.observedAt.Before(since)
+}
+
+func (a *Auth) readSharingQuotaHeaders() *sharingHeaderWindows {
 	observedAt := a.Quota.ObservedAt
-	if observedAt.IsZero() || now.Before(observedAt) || now.Sub(observedAt) > sharingObservationMaxAge {
-		return false
+	cached := a.sharedQuotaHeaders
+	if observedAt.IsZero() || observedAt.Before(a.sharedQuotaSince) ||
+		(cached != nil && !observedAt.After(cached.observedAt)) {
+		return cached
 	}
 	get := func(name string) string {
 		return a.Quota.Signals[http.CanonicalHeaderKey(name)]
 	}
-
-	weekly := false
-	for _, window := range sharingWindows(a.Provider, observedAt, get) {
-		if !window.hasSurplus(cap, now) {
-			return false
-		}
-		weekly = weekly || window.period == weeklySharingPeriod
+	windows, known := sharingWindows(a.Provider, observedAt, get)
+	if known && len(windows) == 0 {
+		return cached
 	}
-	return weekly
+	next := &sharingHeaderWindows{observedAt: observedAt, invalid: !known}
+	if cached != nil {
+		next.weekly, next.short = cached.weekly, cached.short
+	}
+	for _, window := range windows {
+		dst := &next.short
+		if window.period == weeklySharingPeriod {
+			dst = &next.weekly
+		}
+		if dst.observedAt.Equal(observedAt) {
+			// An ambiguous same-period passive reading must not open sharing.
+			dst.window.usedFraction = math.NaN()
+			continue
+		}
+		*dst = sharingWindowObservation{observedAt: observedAt, window: window}
+	}
+	return next
 }
 
-func sharingWindows(provider string, observedAt time.Time, get func(string) string) []sharingWindow {
+func sharingWindows(provider string, observedAt time.Time, get func(string) string) ([]sharingWindow, bool) {
 	var windows []sharingWindow
 	switch strings.ToLower(strings.TrimSpace(provider)) {
 	case "claude":
@@ -150,7 +219,7 @@ func sharingWindows(provider string, observedAt time.Time, get func(string) stri
 			}
 			value, errMinutes := strconv.Atoi(minutes)
 			if errMinutes != nil || value <= 0 {
-				return nil
+				return nil, false
 			}
 			if value != int(weeklySharingPeriod/time.Minute) && value != int(shortSharingPeriod/time.Minute) {
 				continue
@@ -166,7 +235,7 @@ func sharingWindows(provider string, observedAt time.Time, get func(string) stri
 			windows = append(windows, sharingWindow{period: period, resetAt: resetAt, usedFraction: sharingUtilization(used) / 100})
 		}
 	}
-	return windows
+	return windows, true
 }
 
 func sharingUtilization(raw string) float64 {

@@ -46,6 +46,26 @@ func (a *Auth) AuthKind() string {
 	return ""
 }
 
+// OAuthAccessToken returns the OAuth bearer token from flat or nested metadata.
+func (a *Auth) OAuthAccessToken() string {
+	if token := authAccessToken(a); token != "" || a == nil {
+		return token
+	}
+	for _, key := range []string{"access_token", "accessToken"} {
+		var token string
+		switch nested := a.Metadata["token"].(type) {
+		case map[string]any:
+			token, _ = nested[key].(string)
+		case map[string]string:
+			token = nested[key]
+		}
+		if token = strings.TrimSpace(token); token != "" {
+			return token
+		}
+	}
+	return ""
+}
+
 // AuthSourceKind returns where the Auth entry came from at runtime.
 func (a *Auth) AuthSourceKind() string {
 	if a == nil {
