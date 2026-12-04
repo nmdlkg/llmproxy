@@ -59,9 +59,23 @@ func TestCredentialResolverFiltersOwnedSharedCredentials(t *testing.T) {
 			ID:       "claude-owned-shared",
 			Provider: "claude",
 			Attributes: map[string]string{
-				"owner_user_id":     "user-1",
-				"shared":            "true",
+				"owner_user_id":     "old-owner",
+				"shared":            "false",
 				"contribution_tier": "team",
+			},
+			Metadata: map[string]any{
+				"owner_user_id":                     "user-1",
+				"shared":                            true,
+				coreauth.ShareCapPercentMetadataKey: float64(50),
+			},
+		},
+		{
+			ID:       "metadata-only",
+			Provider: "claude",
+			Metadata: map[string]any{
+				"owner_user_id":                     "user-1",
+				"shared":                            true,
+				coreauth.ShareCapPercentMetadataKey: 75,
 			},
 		},
 		{
@@ -69,7 +83,17 @@ func TestCredentialResolverFiltersOwnedSharedCredentials(t *testing.T) {
 			Provider: "gemini",
 			Attributes: map[string]string{
 				"owner_user_id": "user-1",
-				"shared":        "false",
+				"shared":        "true",
+			},
+			Metadata: map[string]any{"shared": false, coreauth.ShareCapPercentMetadataKey: 100},
+		},
+		{
+			ID:       "invalid-share-cap",
+			Provider: "gemini",
+			Metadata: map[string]any{
+				"owner_user_id":                     "user-1",
+				"shared":                            true,
+				coreauth.ShareCapPercentMetadataKey: 65,
 			},
 		},
 		{
@@ -100,18 +124,21 @@ func TestCredentialResolverFiltersOwnedSharedCredentials(t *testing.T) {
 	if errResolve != nil {
 		t.Fatalf("credential resolver error = %v", errResolve)
 	}
-	if len(credentials) != 2 {
-		t.Fatalf("credentials = %#v, want 2 entries", credentials)
+	if len(credentials) != 3 {
+		t.Fatalf("credentials = %#v, want 3 entries", credentials)
 	}
 	got := make(map[string]Credential, len(credentials))
 	for _, credential := range credentials {
 		got[credential.AuthID] = credential
 	}
-	if credential := got["codex-owned-shared"]; credential.Provider != "codex" || credential.PlanTier != "pro" {
+	if credential := got["codex-owned-shared"]; credential.Provider != "codex" || credential.PlanTier != "pro" || credential.ShareCapPercent != 100 {
 		t.Fatalf("codex credential = %#v", credential)
 	}
-	if credential := got["claude-owned-shared"]; credential.Provider != "claude" || credential.PlanTier != "team" {
+	if credential := got["claude-owned-shared"]; credential.Provider != "claude" || credential.PlanTier != "team" || credential.ShareCapPercent != 50 {
 		t.Fatalf("claude credential = %#v", credential)
+	}
+	if credential := got["metadata-only"]; credential.Provider != "claude" || credential.PlanTier != "default" || credential.ShareCapPercent != 75 {
+		t.Fatalf("metadata-only credential = %#v", credential)
 	}
 }
 

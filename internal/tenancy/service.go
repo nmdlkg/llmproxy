@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -254,7 +253,7 @@ func credentialResolver(authManager *coreauth.Manager) CredentialResolver {
 		})
 		foreign := make(map[string]bool)
 		for _, auth := range auths {
-			if auth == nil || strings.TrimSpace(auth.Attributes["owner_user_id"]) == userID {
+			if auth == nil || auth.OwnerUserID() == userID {
 				continue
 			}
 			for _, key := range coreauth.CredentialIdentityKeys(auth) {
@@ -264,14 +263,11 @@ func credentialResolver(authManager *coreauth.Manager) CredentialResolver {
 		seen := make(map[string]bool)
 		credentials := make([]Credential, 0)
 		for _, auth := range auths {
-			if auth == nil || auth.Disabled || auth.Attributes == nil {
+			if auth == nil || auth.Disabled || auth.OwnerUserID() != userID || !auth.Shared() {
 				continue
 			}
-			if strings.TrimSpace(auth.Attributes["owner_user_id"]) != userID {
-				continue
-			}
-			shared, errShared := strconv.ParseBool(strings.TrimSpace(auth.Attributes["shared"]))
-			if errShared != nil || !shared {
+			capPercent := auth.ShareCapPercent()
+			if !capPercent.Valid() {
 				continue
 			}
 			keys := coreauth.CredentialIdentityKeys(auth)
@@ -295,9 +291,10 @@ func credentialResolver(authManager *coreauth.Manager) CredentialResolver {
 				planTier = "default"
 			}
 			credentials = append(credentials, Credential{
-				AuthID:   auth.ID,
-				Provider: auth.Provider,
-				PlanTier: planTier,
+				AuthID:          auth.ID,
+				Provider:        auth.Provider,
+				PlanTier:        planTier,
+				ShareCapPercent: int(capPercent),
 			})
 		}
 		return credentials, nil

@@ -1,0 +1,186 @@
+package auth
+
+import (
+	"context"
+	"encoding/json"
+	"math"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/constant"
+)
+
+const ShareCapPercentMetadataKey = "share_cap_percent"
+
+type ShareCapPercent int
+
+func (p ShareCapPercent) Valid() bool {
+	return p == 50 || p == 75 || p == 100
+}
+
+func (a *Auth) ShareCapPercent() ShareCapPercent {
+	raw, exists := a.Metadata[ShareCapPercentMetadataKey]
+	if !exists {
+		return 100
+	}
+	var cap ShareCapPercent
+	switch value := raw.(type) {
+	case int:
+		cap = ShareCapPercent(value)
+	case float64:
+		cap = ShareCapPercent(value)
+		if float64(cap) != value {
+			return 0
+		}
+	case json.Number:
+		integer, errParse := value.Int64()
+		if errParse != nil || integer < 50 || integer > 100 {
+			return 0
+		}
+		cap = ShareCapPercent(integer)
+	}
+	if !cap.Valid() {
+		return 0
+	}
+	return cap
+}
+
+func (a *Auth) OwnerUserID() string {
+	if a == nil {
+		return ""
+	}
+	if owner, _ := a.Metadata["owner_user_id"].(string); strings.TrimSpace(owner) != "" {
+		return strings.TrimSpace(owner)
+	}
+	return strings.TrimSpace(a.Attributes["owner_user_id"])
+}
+
+func (a *Auth) Shared() bool {
+	switch shared := a.Metadata["shared"].(type) {
+	case bool:
+		return shared
+	case string:
+		parsed, _ := strconv.ParseBool(strings.TrimSpace(shared))
+		return parsed
+	}
+	shared, _ := strconv.ParseBool(strings.TrimSpace(a.Attributes["shared"]))
+	return shared
+}
+
+const (
+	sharingObservationMaxAge = 30 * time.Minute
+	weeklySharingPeriod      = 7 * 24 * time.Hour
+	shortSharingPeriod       = 5 * time.Hour
+)
+
+type sharingWindow struct {
+	period       time.Duration
+	resetAt      time.Time
+	usedFraction float64
+}
+
+func (w sharingWindow) hasSurplus(cap ShareCapPercent, now time.Time) bool {
+	untilReset := w.resetAt.Sub(now)
+	if untilReset <= 0 || !(w.usedFraction >= 0 && w.usedFraction < 1) {
+		return false
+	}
+	timeLeft := math.Min(1, float64(untilReset)/float64(w.period))
+	ownerReserve := (1 - float64(cap)/100) * timeLeft
+	return w.usedFraction < 1-ownerReserve
+}
+
+// AllowsRequestSharing checks whether the tenant may use this local credential.
+func (a *Auth) AllowsRequestSharing(ctx context.Context) bool {
+	tenant, _ := constant.TenantFromContext(ctx)
+	return a.allowsSharing(tenant.ID, time.Now())
+}
+
+func (a *Auth) allowsSharing(userID string, now time.Time) bool {
+	owner := a.OwnerUserID()
+	if owner == "" || owner == userID {
+		return true
+	}
+	cap := a.ShareCapPercent()
+	if !a.Shared() || !cap.Valid() {
+		return false
+	}
+
+	observedAt := a.Quota.ObservedAt
+	if observedAt.IsZero() || now.Before(observedAt) || now.Sub(observedAt) > sharingObservationMaxAge {
+		return false
+	}
+	get := func(name string) string {
+		return a.Quota.Signals[http.CanonicalHeaderKey(name)]
+	}
+
+	weekly := false
+	for _, window := range sharingWindows(a.Provider, observedAt, get) {
+		if !window.hasSurplus(cap, now) {
+			return false
+		}
+		weekly = weekly || window.period == weeklySharingPeriod
+	}
+	return weekly
+}
+
+func sharingWindows(provider string, observedAt time.Time, get func(string) string) []sharingWindow {
+	var windows []sharingWindow
+	switch strings.ToLower(strings.TrimSpace(provider)) {
+	case "claude":
+		for _, spec := range []struct {
+			label  string
+			period time.Duration
+		}{{"7d", weeklySharingPeriod}, {"5h", shortSharingPeriod}} {
+			prefix := "anthropic-ratelimit-unified-" + spec.label + "-"
+			utilization, reset := get(prefix+"utilization"), get(prefix+"reset")
+			if utilization != "" || reset != "" {
+				windows = append(windows, sharingWindow{
+					period: spec.period, resetAt: sharingResetAt(reset), usedFraction: sharingUtilization(utilization),
+				})
+			}
+		}
+	case "codex":
+		for _, prefix := range []string{"x-codex-primary-", "x-codex-secondary-"} {
+			minutes := get(prefix + "window-minutes")
+			used, absolute, relative := get(prefix+"used-percent"), get(prefix+"reset-at"), get(prefix+"reset-after-seconds")
+			if minutes == "" && used == "" && absolute == "" && relative == "" {
+				continue
+			}
+			value, errMinutes := strconv.Atoi(minutes)
+			if errMinutes != nil || value <= 0 {
+				return nil
+			}
+			if value != int(weeklySharingPeriod/time.Minute) && value != int(shortSharingPeriod/time.Minute) {
+				continue
+			}
+			period := time.Duration(value) * time.Minute
+			resetAt := sharingResetAt(absolute)
+			if resetAt.IsZero() {
+				seconds, errSeconds := strconv.ParseInt(relative, 10, 64)
+				if errSeconds == nil && seconds >= 0 && seconds <= int64(period/time.Second) {
+					resetAt = observedAt.Add(time.Duration(seconds) * time.Second)
+				}
+			}
+			windows = append(windows, sharingWindow{period: period, resetAt: resetAt, usedFraction: sharingUtilization(used) / 100})
+		}
+	}
+	return windows
+}
+
+func sharingUtilization(raw string) float64 {
+	value, errParse := strconv.ParseFloat(raw, 64)
+	if errParse != nil {
+		return math.NaN()
+	}
+	return value
+}
+
+func sharingResetAt(raw string) time.Time {
+	if seconds, errSeconds := strconv.ParseInt(raw, 10, 64); errSeconds == nil && seconds >= 0 {
+		return time.Unix(seconds, 0)
+	}
+	resetAt, _ := time.Parse(time.RFC3339, raw)
+	return resetAt
+}

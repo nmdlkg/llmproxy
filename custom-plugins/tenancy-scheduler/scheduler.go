@@ -31,6 +31,9 @@ type scheduler struct {
 }
 
 func shareable(candidate pluginapi.SchedulerAuthCandidate) bool {
+	if owned, _ := candidate.Metadata["owned_by_requester"].(bool); owned {
+		return true
+	}
 	if value, exists := candidate.Metadata["shared"]; exists {
 		switch shared := value.(type) {
 		case bool:

@@ -33,6 +33,13 @@ func schedulerCandidateMetadata(auth *Auth) map[string]any {
 		return nil
 	}
 	out := schedulerSharingMetadata(auth.Metadata)
+	if owner := auth.OwnerUserID(); owner != "" {
+		if out == nil {
+			out = make(map[string]any, 2)
+		}
+		out["owner_user_id"] = owner
+		out["shared"] = auth.Shared()
+	}
 	if identity := schedulerAccountIdentity(auth); identity != "" {
 		if out == nil {
 			out = make(map[string]any, 1)

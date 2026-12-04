@@ -164,6 +164,7 @@ func TestCredentialRoutesPreventCrossUserAccess(t *testing.T) {
 			"id_token":"client-controlled-plan-claims",
 			"owner_user_id":"user-a",
 			"shared":true,
+			"share_cap_percent":50,
 			"disabled":true,
 			"priority":999,
 			"proxy_url":"http://127.0.0.1:1",
@@ -179,11 +180,22 @@ func TestCredentialRoutesPreventCrossUserAccess(t *testing.T) {
 		if response.Code != http.StatusCreated {
 			t.Fatalf("status = %d, body = %s", response.Code, response.Body.String())
 		}
+		var payload struct {
+			Credential struct {
+				ShareCapPercent int `json:"share_cap_percent"`
+			} `json:"credential"`
+		}
+		if errUnmarshal := json.Unmarshal(response.Body.Bytes(), &payload); errUnmarshal != nil {
+			t.Fatalf("decode uploaded credential: %v", errUnmarshal)
+		}
+		if payload.Credential.ShareCapPercent != 100 {
+			t.Fatalf("uploaded share cap = %d, want 100", payload.Credential.ShareCapPercent)
+		}
 		auth, ok := authfiles.FindAuth(harness.manager, "uploaded.json")
 		if !ok || authfiles.OwnerUserID(auth) != "user-b" {
 			t.Fatalf("uploaded owner = %q, auth=%#v", authfiles.OwnerUserID(auth), auth)
 		}
-		if auth.Disabled || metadataBool(auth.Metadata, auth.Attributes, "shared") {
+		if auth.Disabled || auth.Shared() {
 			t.Fatalf("client enabled disabled/shared controls: %#v", auth)
 		}
 		for _, field := range []string{
@@ -197,6 +209,7 @@ func TestCredentialRoutesPreventCrossUserAccess(t *testing.T) {
 			"oauth_excluded_models",
 			"contribution_tier",
 			"using_api",
+			"share_cap_percent",
 		} {
 			if _, exists := auth.Metadata[field]; exists {
 				t.Fatalf("privileged upload field %q survived in metadata: %#v", field, auth.Metadata)
@@ -265,7 +278,7 @@ func TestCredentialRoutesPreventCrossUserAccess(t *testing.T) {
 			t.Fatalf("status = %d, body = %s", response.Code, response.Body.String())
 		}
 		auth, _ := authfiles.FindAuth(harness.manager, "owner-a.json")
-		if metadataBool(auth.Metadata, auth.Attributes, "shared") || auth.Disabled {
+		if auth.Shared() || auth.Disabled {
 			t.Fatalf("cross-user patch changed credential: %#v", auth)
 		}
 	})
@@ -279,6 +292,83 @@ func TestCredentialRoutesPreventCrossUserAccess(t *testing.T) {
 			t.Fatalf("other user's credential was deleted: %v", errStat)
 		}
 	})
+}
+
+func TestCredentialSharingCap(t *testing.T) {
+	harness := newUserTestHarness(t, true)
+	harness.writeCredential(t, "legacy.json", "user-a", true)
+	const listPath = "/v0/user/credentials"
+	const patchPath = listPath + "/legacy.json"
+	type sharing struct {
+		ShareCapPercent int  `json:"share_cap_percent"`
+		Shared          bool `json:"shared"`
+	}
+	assertListed := func(want sharing) {
+		t.Helper()
+		response := harness.request(t, "user-a", http.MethodGet, listPath, nil)
+		if response.Code != http.StatusOK {
+			t.Fatalf("list status = %d, body = %s", response.Code, response.Body.String())
+		}
+		var payload struct {
+			Credentials []sharing `json:"credentials"`
+		}
+		if errUnmarshal := json.Unmarshal(response.Body.Bytes(), &payload); errUnmarshal != nil {
+			t.Fatalf("decode credentials: %v", errUnmarshal)
+		}
+		if len(payload.Credentials) != 1 || payload.Credentials[0] != want {
+			t.Fatalf("listed sharing = %+v, want %+v", payload.Credentials, want)
+		}
+	}
+	patch := func(body string, want sharing) {
+		t.Helper()
+		response := harness.request(t, "user-a", http.MethodPatch, patchPath, []byte(body))
+		if response.Code != http.StatusOK {
+			t.Fatalf("patch %s status = %d, body = %s", body, response.Code, response.Body.String())
+		}
+		var payload struct {
+			Credential sharing `json:"credential"`
+		}
+		if errUnmarshal := json.Unmarshal(response.Body.Bytes(), &payload); errUnmarshal != nil {
+			t.Fatalf("decode patched credential: %v", errUnmarshal)
+		}
+		if payload.Credential != want {
+			t.Fatalf("patched sharing = %+v, want %+v", payload.Credential, want)
+		}
+	}
+	reload := func() {
+		t.Helper()
+		if errLoad := harness.manager.Load(context.Background()); errLoad != nil {
+			t.Fatalf("reload credentials: %v", errLoad)
+		}
+	}
+
+	legacy := sharing{ShareCapPercent: 100, Shared: true}
+	assertListed(legacy)
+
+	for _, userID := range []string{"user-b", "admin"} {
+		response := harness.request(t, userID, http.MethodPatch, patchPath, []byte(`{"share_cap_percent":50}`))
+		if response.Code != http.StatusNotFound {
+			t.Fatalf("patch by %q status = %d, body = %s", userID, response.Code, response.Body.String())
+		}
+	}
+	for _, invalid := range []string{`60`, `-50`, `50.5`, `"50"`, `null`, `true`, `[]`, `{}`} {
+		body := []byte(`{"shared":false,"share_cap_percent":` + invalid + `}`)
+		response := harness.request(t, "user-a", http.MethodPatch, patchPath, body)
+		if response.Code != http.StatusBadRequest {
+			t.Fatalf("patch cap %s status = %d, body = %s", invalid, response.Code, response.Body.String())
+		}
+	}
+	assertListed(legacy)
+
+	patch(`{"share_cap_percent":50}`, sharing{ShareCapPercent: 50, Shared: true})
+	patch(`{"shared":false}`, sharing{ShareCapPercent: 50})
+	reload()
+	assertListed(sharing{ShareCapPercent: 50})
+	patch(`{"share_cap_percent":75}`, sharing{ShareCapPercent: 75})
+	patch(`{"shared":true}`, sharing{ShareCapPercent: 75, Shared: true})
+	reload()
+	assertListed(sharing{ShareCapPercent: 75, Shared: true})
+	patch(`{"shared":false,"share_cap_percent":100}`, sharing{ShareCapPercent: 100})
 }
 
 func TestConcurrentCredentialUploadsCannotCrossUserOverwrite(t *testing.T) {
