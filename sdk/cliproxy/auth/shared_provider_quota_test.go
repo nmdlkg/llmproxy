@@ -170,6 +170,9 @@ func TestSharedProviderQuotaRetainsKnownShortWindowAcrossOmissions(t *testing.T)
 		if stored.allowsSharing("other", time.Now()) {
 			t.Fatal("weekly-only observation made stale short quota fresh")
 		}
+		if got, want := manager.SharedProviderQuotaTargets()[0].RefreshAt, time.Now().Add(sharedQuotaIncompleteDelay); !got.Equal(want) {
+			t.Fatalf("retained short quota refresh due at %v, want %v", got, want)
+		}
 	})
 }
 

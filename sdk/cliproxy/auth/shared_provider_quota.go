@@ -30,7 +30,8 @@ func (q *sharedProviderQuota) refreshAt() time.Time {
 	if q == nil {
 		return time.Time{}
 	}
-	if !q.weekly.isCurrent(q.observedAt) || (q.short.period != 0 && !q.short.isCurrent(q.observedAt)) {
+	if !q.weekly.isCurrent(q.observedAt) || (q.short.period != 0 &&
+		(!q.shortObservedAt.Equal(q.observedAt) || !q.short.isCurrent(q.observedAt))) {
 		return q.observedAt.Add(sharedQuotaIncompleteDelay)
 	}
 	next := q.observedAt.Add(sharedQuotaRefreshInterval)
