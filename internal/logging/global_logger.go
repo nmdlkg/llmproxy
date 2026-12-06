@@ -56,12 +56,20 @@ var logFieldOrder = []string{
 	"plugin_id", "plugin_name", "source_id",
 	"version", "active_version", "retired_version", "overwritten",
 	"mode", "budget", "level", "original_mode", "original_value", "min", "max", "clamped_to", "error",
-	"credential", "connection", "proxy_scheme", "remote_transport",
+	"credential", "auth_id", "auth_index", "connection", "proxy_scheme", "remote_transport",
+	"operation", "upstream_host", "reused", "was_idle", "idle_time",
 	"media_session_id", "call_id", "peer", "state", "reason",
 }
 
 var quotedLogFields = map[string]struct{}{
+	"candidate_model":  {},
+	"effective_model":  {},
+	"steps":            {},
 	"credential":       {},
+	"auth_id":          {},
+	"auth_index":       {},
+	"upstream_host":    {},
+	"operation":        {},
 	"connection":       {},
 	"proxy_scheme":     {},
 	"remote_transport": {},
@@ -73,6 +81,13 @@ var quotedLogFields = map[string]struct{}{
 }
 
 var pluginPathFieldOrder = []string{"path", "active_path", "retired_path"}
+
+var copilotPlanFieldOrder = []string{
+	"tier", "source", "pattern", "steps", "intent", "decision", "candidate_model", "effective_model",
+	"anchor_cap_vector", "hydra_scores", "scores_status", "drift_distance", "escalate_threshold",
+	"turns_since_anchor", "current_skip_window", "skip_turns", "advance",
+	"retry_reason", "http_status", "result_status", "fallback", "attempts", "elapsed_ms",
+}
 
 func formatLogFieldValue(key string, value any) string {
 	if _, quoted := quotedLogFields[key]; quoted {
@@ -119,6 +134,13 @@ func (m *LogFormatter) Format(entry *log.Entry) ([]byte, error) {
 			for _, k := range pluginPathFieldOrder {
 				if v, ok := entry.Data[k]; ok {
 					fields = append(fields, fmt.Sprintf("%s=%v", k, v))
+				}
+			}
+		}
+		if entry.Data["operation"] == "copilot_plan" {
+			for _, k := range copilotPlanFieldOrder {
+				if v, ok := entry.Data[k]; ok {
+					fields = append(fields, fmt.Sprintf("%s=%s", k, formatLogFieldValue(k, v)))
 				}
 			}
 		}

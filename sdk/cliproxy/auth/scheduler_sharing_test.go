@@ -232,15 +232,19 @@ func TestLocalCreditsPoolKeepsOwnedCredentialsPrivate(t *testing.T) {
 	owner := constant.WithTenant(context.Background(), "owner", "")
 	other := constant.WithTenant(context.Background(), "other", "")
 	const authID = "ax69-private-antigravity"
+	const model = "claude-sonnet-4-6"
+	reg := registry.GetGlobalRegistry()
+	reg.RegisterClient(authID, "antigravity", []*registry.ModelInfo{{ID: model}})
+	t.Cleanup(func() { reg.UnregisterClient(authID) })
 	if _, errRegister := m.Register(owner, &Auth{ID: authID, Provider: "antigravity", Metadata: map[string]any{"owner_user_id": "owner", "shared": false}}); errRegister != nil {
 		t.Fatal(errRegister)
 	}
 	opts := cliproxyexecutor.Options{}
-	ownedPool, errOwner := m.findAllAntigravityCreditsCandidateAuths(owner, "claude", opts)
+	ownedPool, errOwner := m.findAllAntigravityCreditsCandidateAuths(owner, model, opts)
 	if errOwner != nil || len(ownedPool) != 1 || ownedPool[0].auth.ID != authID {
 		t.Fatalf("owner's credit pool: %v, %v", ownedPool, errOwner)
 	}
-	otherPool, errOther := m.findAllAntigravityCreditsCandidateAuths(other, "claude", opts)
+	otherPool, errOther := m.findAllAntigravityCreditsCandidateAuths(other, model, opts)
 	if errOther != nil || len(otherPool) != 0 {
 		t.Fatalf("other tenant's credit pool: %v, %v", otherPool, errOther)
 	}

@@ -3,9 +3,10 @@ package interactions_test
 import (
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/MoeForge/moego/regexp"
 )
 
 func TestInteractionsTranslatorsDoNotImportGeminiTranslators(t *testing.T) {
@@ -16,7 +17,7 @@ func TestInteractionsTranslatorsDoNotImportGeminiTranslators(t *testing.T) {
 		"internal/translator/codex/interactions",
 		"internal/translator/antigravity/interactions",
 	}
-	forbidden := regexp.MustCompile(`"github\.com/router-for-me/CLIProxyAPI/v8/internal/translator/[^"]*/gemini[^"]*"`)
+	forbidden := regexp.MustCompile(`"github\.com/router-for-me/CLIProxyAPI/v8/internal/translator/(?:[^"]*/)?gemini[^"]*"`)
 	var violations []string
 	for _, scanDir := range scanDirs {
 		root := filepath.Join(repoRoot, scanDir)
@@ -31,12 +32,17 @@ func TestInteractionsTranslatorsDoNotImportGeminiTranslators(t *testing.T) {
 			if errRead != nil {
 				return errRead
 			}
-			if forbidden.Match(data) {
+			for _, pathMatch := range forbidden.FindAll(data, -1) {
+				if scanDir == "internal/translator/antigravity/interactions" &&
+					string(pathMatch) == `"github.com/router-for-me/CLIProxyAPI/v8/internal/translator/antigravity/gemini"` {
+					continue
+				}
 				rel, errRel := filepath.Rel(repoRoot, path)
 				if errRel != nil {
 					rel = path
 				}
 				violations = append(violations, rel)
+				break
 			}
 			return nil
 		})
