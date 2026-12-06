@@ -136,7 +136,6 @@ func NewUsageReporter(ctx context.Context, provider, model string, auth *cliprox
 	if traceID == "" {
 		traceID = internallogging.GetRequestID(ctx)
 	}
-	source, sourceProvenance := resolveUsageSource(auth, apiKey)
 	requestScopedCfg := cliproxyauth.RequestScopedErrorConfigFromContext(ctx)
 	reporter := &UsageReporter{
 		requestID:        uuid.NewString(),
@@ -154,14 +153,13 @@ func NewUsageReporter(ctx context.Context, provider, model string, auth *cliprox
 		isNativeKey:      isNativeKey,
 		sessionID:        sessionID,
 		parentSessionID:  parentSessionID,
-		source:           source,
-		sourceProvenance: sourceProvenance,
 		authType:         resolveUsageAuthType(auth),
 		reasoning:        usage.ReasoningEffortFromContext(ctx),
 		serviceTier:      usage.ServiceTierFromContext(ctx),
 		generate:         usage.GenerateFromContext(ctx),
 		stream:           usage.StreamFromContext(ctx),
 	}
+	reporter.source, reporter.sourceProvenance = resolveUsageSource(auth, apiKey)
 	if auth != nil {
 		reporter.authID = auth.ID
 		reporter.authIndex = auth.EnsureIndex()

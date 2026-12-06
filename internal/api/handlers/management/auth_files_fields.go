@@ -1135,14 +1135,6 @@ func (h *Handler) saveTokenRecord(ctx context.Context, record *coreauth.Auth) (s
 	if store == nil {
 		return "", fmt.Errorf("token store unavailable")
 	}
-	finalize := func(saveCtx context.Context, prepared *coreauth.Auth) error {
-		if h.postAuthHook != nil {
-			if errHook := h.postAuthHook(saveCtx, prepared); errHook != nil {
-				return fmt.Errorf("post-auth hook failed: %w", errHook)
-			}
-		}
-		return authfiles.FinalizeTokenRecord(saveCtx, h.configSnapshot(), h.authManager, h, prepared)
-	}
 	if binding != "" && !isTargeted {
 		cfg := h.configSnapshot()
 		fetchIdentity := h.antigravityLoginIdentityFetcher(ctx, record.ProxyURL)
@@ -1154,7 +1146,12 @@ func (h *Handler) saveTokenRecord(ctx context.Context, record *coreauth.Auth) (s
 					}
 				}
 			}
-			return finalize(saveCtx, prepared)
+			if h.postAuthHook != nil {
+				if errHook := h.postAuthHook(saveCtx, prepared); errHook != nil {
+					return fmt.Errorf("post-auth hook failed: %w", errHook)
+				}
+			}
+			return authfiles.FinalizeTokenRecord(saveCtx, h.configSnapshot(), h.authManager, h, prepared)
 		}
 		savedPath, errSave = sdkAuth.SaveAntigravityLogin(ctx, store, cfg, record, "", fetchIdentity, beforeSave)
 		if errSave != nil {
@@ -1226,7 +1223,12 @@ func (h *Handler) saveTokenRecord(ctx context.Context, record *coreauth.Auth) (s
 		if adoptXAICredential {
 			adoptLegacyXAIFileName(record, legacyXAICredential)
 		}
-		if errFinalize := finalize(ctx, record); errFinalize != nil {
+		if h.postAuthHook != nil {
+			if errHook := h.postAuthHook(ctx, record); errHook != nil {
+				return "", fmt.Errorf("post-auth hook failed: %w", errHook)
+			}
+		}
+		if errFinalize := authfiles.FinalizeTokenRecord(ctx, h.configSnapshot(), h.authManager, h, record); errFinalize != nil {
 			return "", errFinalize
 		}
 		savedPath, errSave = store.Save(coreauth.WithAuthCreationIntent(ctx), record)
