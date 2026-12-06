@@ -55,6 +55,20 @@ func (s *Server) tenantChain(authMiddleware gin.HandlerFunc, handler gin.Handler
 	}
 }
 
+// Realtime client secrets do not carry the tenant identity needed for quota and
+// credential sharing checks when the secret is redeemed.
+func rejectTenantRealtimeClientSecret(c *gin.Context) {
+	if _, ok := tenancy.UserFromGin(c); ok {
+		c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": gin.H{
+			"message": "Realtime client secrets are unavailable for tenant API keys",
+			"type":    "invalid_request_error",
+			"code":    "tenant_realtime_client_secret_unsupported",
+		}})
+		return
+	}
+	c.Next()
+}
+
 // rejectForcedQuotaFallbackOnRoutes applies rejectForcedQuotaFallback only to
 // the listed gin route patterns.
 func rejectForcedQuotaFallbackOnRoutes(routes map[string]struct{}) gin.HandlerFunc {

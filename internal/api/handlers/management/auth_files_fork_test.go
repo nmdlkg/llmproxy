@@ -32,7 +32,7 @@ func TestUserExposedOAuthFlowsBindSessionToUser(t *testing.T) {
 	flows := map[string]string{
 		"RequestAnthropicToken":      "",
 		"RequestCodexToken":          "",
-		"RequestAntigravityToken":    "",
+		"requestAntigravityToken":    "", // RequestAntigravityToken delegates here.
 		"requestKimiTokenWithDomain": "", // RequestKimiToken delegates here.
 		"RequestXAIToken":            "",
 	}
@@ -60,7 +60,7 @@ func TestUserExposedOAuthFlowsBindSessionToUser(t *testing.T) {
 				switch ident.Name {
 				case "registerOAuthSessionForRequest":
 					bound = true
-				case "RegisterOAuthSession":
+				case "RegisterOAuthSession", "RegisterOAuthSessionWithProxy":
 					unbound = true
 				}
 			}
