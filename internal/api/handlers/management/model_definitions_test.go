@@ -578,7 +578,7 @@ func TestGetStaticModelDefinitions_V8MergesDiscoveredCandidatesLeavingV0Unchange
 	}
 }
 
-func TestGetStaticModelDefinitions_V8ReturnsAntigravityCandidatesWhenStaticCatalogEmpty(t *testing.T) {
+func TestGetStaticModelDefinitions_V8ReturnsAntigravityCandidatesWhenUpstreamCatalogEmpty(t *testing.T) {
 	modelsDir := filepath.Join("..", "..", "..", "registry", "models")
 	baseModels, errRead := os.ReadFile(filepath.Join(modelsDir, "models.json"))
 	if errRead != nil {
@@ -632,8 +632,20 @@ func TestGetStaticModelDefinitions_V8ReturnsAntigravityCandidatesWhenStaticCatal
 	if _, errRefresh := registry.RefreshModelCatalogsWithPolicy(context.Background(), sources, false); errRefresh != nil {
 		t.Fatalf("refresh empty antigravity catalog: %v", errRefresh)
 	}
-	if got := registry.GetStaticModelDefinitionsByChannel("antigravity"); len(got) != 0 {
-		t.Fatalf("expected empty static antigravity catalog, got %d models", len(got))
+	modelIDs := func(models []registry.ModelInfo) []string {
+		ids := make([]string, len(models))
+		for i, model := range models {
+			ids[i] = model.ID
+		}
+		return ids
+	}
+	staticModels := registry.GetStaticModelDefinitionsByChannel("antigravity")
+	staticIDs := make([]string, len(staticModels))
+	for i, model := range staticModels {
+		staticIDs[i] = model.ID
+	}
+	if !slices.Contains(staticIDs, "gemini-3-flash-agent") {
+		t.Fatalf("expected fork overlay after loading an empty upstream section, got %v", staticIDs)
 	}
 
 	reg := registry.GetGlobalRegistry()
@@ -666,8 +678,9 @@ func TestGetStaticModelDefinitions_V8ReturnsAntigravityCandidatesWhenStaticCatal
 	if errUnmarshal := json.Unmarshal(rec.Body.Bytes(), &body); errUnmarshal != nil {
 		t.Fatalf("unmarshal: %v", errUnmarshal)
 	}
-	if len(body.Models) != 2 || body.Models[0].ID != "gemini-4-hydrogen-low" || body.Models[1].ID != "gemini-4-hydrogen-sonar" {
-		t.Fatalf("models = %+v, want [gemini-4-hydrogen-low gemini-4-hydrogen-sonar]", body.Models)
+	want := append(slices.Clone(staticIDs), "gemini-4-hydrogen-low", "gemini-4-hydrogen-sonar")
+	if got := modelIDs(body.Models); !slices.Equal(got, want) {
+		t.Fatalf("models = %v, want %v", got, want)
 	}
 
 	// Even when routable models carry an alias/prefix, v8 must return native candidates rather than falling back to post-alias registry models.
@@ -692,7 +705,8 @@ func TestGetStaticModelDefinitions_V8ReturnsAntigravityCandidatesWhenStaticCatal
 	if errUnmarshal := json.Unmarshal(recAliased.Body.Bytes(), &aliasedBody); errUnmarshal != nil {
 		t.Fatalf("unmarshal aliased: %v", errUnmarshal)
 	}
-	if len(aliasedBody.Models) != 1 || aliasedBody.Models[0].ID != "gemini-4-hydrogen-low" {
-		t.Fatalf("aliased empty-static models = %+v, want [gemini-4-hydrogen-low]", aliasedBody.Models)
+	wantAliased := append(slices.Clone(staticIDs), "gemini-4-hydrogen-low")
+	if got := modelIDs(aliasedBody.Models); !slices.Equal(got, wantAliased) {
+		t.Fatalf("aliased models = %v, want %v", got, wantAliased)
 	}
 }
