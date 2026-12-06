@@ -7,13 +7,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/util"
 	log "github.com/sirupsen/logrus"
-	_ "modernc.org/sqlite"
 )
 
 // SQLiteStore persists tenancy state in a pure-Go SQLite database.
@@ -75,6 +76,9 @@ func OpenSQLite(cfg config.TenancyConfig, authDir string) (*SQLiteStore, error) 
 
 // OpenSQLitePath opens a tenancy database at an explicit path.
 func OpenSQLitePath(path string) (*SQLiteStore, error) {
+	if !slices.Contains(sql.Drivers(), "sqlite") {
+		return nil, fmt.Errorf("tenancy sqlite: driver unavailable on %s", runtime.GOOS)
+	}
 	path = strings.TrimSpace(path)
 	if path == "" {
 		return nil, fmt.Errorf("tenancy sqlite: database path is empty")
