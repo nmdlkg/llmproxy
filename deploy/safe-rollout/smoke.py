@@ -29,7 +29,9 @@ class Upstream(BaseHTTPRequestHandler):
             self.end_headers()
             chunk = {'id': 'staging', 'object': 'chat.completion.chunk', 'model': 'staging-model',
                      'choices': [{'index': 0, 'delta': {'role': 'assistant', 'content': 'staging-ok'}, 'finish_reason': None}]}
-            self.wfile.write(('data: ' + json.dumps(chunk) + '\n\ndata: [DONE]\n\n').encode())
+            final = {**chunk, 'choices': [{'index': 0, 'delta': {}, 'finish_reason': 'stop'}]}
+            for event in (json.dumps(chunk), json.dumps(final), '[DONE]'):
+                self.wfile.write(('data: ' + event + '\n\n').encode())
         else:
             self.send_header('Content-Type', 'application/json')
             self.end_headers()
