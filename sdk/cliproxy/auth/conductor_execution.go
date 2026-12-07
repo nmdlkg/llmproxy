@@ -567,7 +567,7 @@ func (m *Manager) Execute(ctx context.Context, providers []string, req cliproxye
 		}
 		lastErr = keepPreferredCandidateError(lastErr, errExec)
 		if upstreamAttempted && m.isCodexAttemptFailure(errExec, roundAttempted) {
-			eligibility := authSelectionEligibilityForRequest(ctx, opts)
+			eligibility := m.authSelectionEligibilityForRequest(ctx, opts)
 			pinnedAuthID := pinnedAuthIDFromMetadata(opts.Metadata)
 			if _, okContinuity := m.canRunCodexContinuity(ctx, normalized); okContinuity &&
 				isPositiveQuotaRejectionError(errExec) {
@@ -921,7 +921,7 @@ func (m *Manager) ExecuteStream(ctx context.Context, providers []string, req cli
 			lastErr = keepPreferredCandidateError(lastErr, errStream)
 		}
 		if upstreamAttempted && m.isCodexAttemptFailure(errStream, roundAttempted) {
-			eligibility := authSelectionEligibilityForRequest(ctx, opts)
+			eligibility := m.authSelectionEligibilityForRequest(ctx, opts)
 			pinnedAuthID := pinnedAuthIDFromMetadata(opts.Metadata)
 			if _, okContinuity := m.canRunCodexContinuity(ctx, normalized); okContinuity &&
 				isPositiveQuotaRejectionError(errStream) {
@@ -1672,6 +1672,9 @@ func (m *Manager) pickNextMixedWithLazyDiscovery(ctx context.Context, providers 
 		}
 	}
 	auth, executor, provider, errPick := m.pickNextMixed(ctx, providers, routeModel, pickOpts, tried)
+	if (isAuthUnavailableError(errPick) || isAuthNotFoundError(errPick)) && m.probeSharedQuotaForRequest(ctx, providers, routeModel, pickOpts, tried) {
+		auth, executor, provider, errPick = m.pickNextMixed(ctx, providers, routeModel, pickOpts, tried)
+	}
 	if errPick == nil || isSchedulerRejectError(errPick) || ctx == nil || ctx.Err() != nil || !slices.Contains(providers, "antigravity") {
 		return auth, executor, provider, errPick
 	}

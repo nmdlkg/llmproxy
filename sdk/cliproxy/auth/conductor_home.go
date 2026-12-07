@@ -1886,7 +1886,7 @@ func (m *Manager) findAllAntigravityCreditsCandidateAuths(ctx context.Context, r
 	selectionModel := authSelectionModelFromOptions(opts, routeModel)
 	selectionModelKey := canonicalModelKey(selectionModel)
 	routeModelKey := canonicalModelKey(routeModel)
-	eligibility := authSelectionEligibilityForRequest(ctx, opts)
+	eligibility := m.authSelectionEligibilityForRequest(ctx, opts)
 	registryRef := registry.GetGlobalRegistry()
 	now := time.Now()
 	refusedAuths := requestRefusedAuthsFromContext(ctx)

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	internalconfig "github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/constant"
 )
 
@@ -70,7 +71,7 @@ func (a *Auth) Shared() bool {
 }
 
 const (
-	sharingObservationMaxAge = 30 * time.Minute
+	sharingObservationMaxAge = internalconfig.DefaultSharedQuotaObservationMaxAge
 	weeklySharingPeriod      = 7 * 24 * time.Hour
 	shortSharingPeriod       = 5 * time.Hour
 )
@@ -85,8 +86,17 @@ func (w sharingWindow) isCurrent(now time.Time) bool {
 	return w.resetAt.After(now) && w.usedFraction >= 0 && w.usedFraction <= 1
 }
 
-func currentSharingObservation(observedAt, now time.Time) bool {
-	return !observedAt.IsZero() && !now.Before(observedAt) && now.Sub(observedAt) <= sharingObservationMaxAge
+func currentSharingObservation(observedAt, now time.Time, maxAge time.Duration) bool {
+	return !observedAt.IsZero() && !now.Before(observedAt) && now.Sub(observedAt) <= maxAge
+}
+
+func (m *Manager) sharedQuotaObservationMaxAge() time.Duration {
+	if m != nil {
+		if cfg, ok := m.runtimeConfig.Load().(*internalconfig.Config); ok && cfg != nil {
+			return cfg.Tenancy.SharedQuotaMaxAge()
+		}
+	}
+	return sharingObservationMaxAge
 }
 
 func (w sharingWindow) hasSurplus(cap ShareCapPercent, now time.Time) bool {
@@ -105,7 +115,17 @@ func (a *Auth) AllowsRequestSharing(ctx context.Context) bool {
 	return a.allowsSharing(tenant.ID, time.Now())
 }
 
+// AllowsRequestSharing checks the credential using the manager's current quota age policy.
+func (m *Manager) AllowsRequestSharing(ctx context.Context, a *Auth) bool {
+	tenant, _ := constant.TenantFromContext(ctx)
+	return a.allowsSharingWithMaxAge(tenant.ID, time.Now(), m.sharedQuotaObservationMaxAge())
+}
+
 func (a *Auth) allowsSharing(userID string, now time.Time) bool {
+	return a.allowsSharingWithMaxAge(userID, now, sharingObservationMaxAge)
+}
+
+func (a *Auth) allowsSharingWithMaxAge(userID string, now time.Time, maxAge time.Duration) bool {
 	owner := a.OwnerUserID()
 	if owner == "" || owner == userID {
 		return true
@@ -114,29 +134,32 @@ func (a *Auth) allowsSharing(userID string, now time.Time) bool {
 	if !a.Shared() || !cap.Valid() {
 		return false
 	}
+	weekly, short, current := a.currentSharingWindows(now, maxAge)
+	return current && weekly.hasSurplus(cap, now) && (short.period == 0 || short.hasSurplus(cap, now))
+}
 
-	var weekly, short sharingWindow
+func (a *Auth) currentSharingWindows(now time.Time, maxAge time.Duration) (weekly, short sharingWindow, current bool) {
 	var activeObservedAt, shortObservedAt time.Time
 	if quota := a.sharedProviderQuota; quota != nil {
 		short, shortObservedAt = quota.short, quota.shortObservedAt
-		if currentSharingObservation(quota.observedAt, now) {
+		if currentSharingObservation(quota.observedAt, now, maxAge) {
 			activeObservedAt = quota.observedAt
 			weekly = quota.weekly
 		}
 	}
 	if passive := a.readSharingQuotaHeaders(); passive != nil {
-		if passive.invalid && passive.isCurrent(now, activeObservedAt) {
-			return false
+		if passive.invalid && passive.isCurrent(now, activeObservedAt, maxAge) {
+			return weekly, short, false
 		}
-		if passive.weekly.isCurrent(now, activeObservedAt) {
+		if passive.weekly.isCurrent(now, activeObservedAt, maxAge) {
 			weekly = passive.weekly.window
 		}
 		if !passive.short.observedAt.Before(shortObservedAt) && !passive.short.observedAt.IsZero() {
 			short, shortObservedAt = passive.short.window, passive.short.observedAt
 		}
 	}
-	return weekly.hasSurplus(cap, now) && (short.period == 0 ||
-		(currentSharingObservation(shortObservedAt, now) && short.hasSurplus(cap, now)))
+	return weekly, short, weekly.isCurrent(now) && (short.period == 0 ||
+		(currentSharingObservation(shortObservedAt, now, maxAge) && short.isCurrent(now)))
 }
 
 // Passive signals are retained per period for sharing. A later short-only
@@ -153,12 +176,12 @@ type sharingWindowObservation struct {
 	window     sharingWindow
 }
 
-func (q sharingHeaderWindows) isCurrent(now, since time.Time) bool {
-	return currentSharingObservation(q.observedAt, now) && !q.observedAt.Before(since)
+func (q sharingHeaderWindows) isCurrent(now, since time.Time, maxAge time.Duration) bool {
+	return currentSharingObservation(q.observedAt, now, maxAge) && !q.observedAt.Before(since)
 }
 
-func (o sharingWindowObservation) isCurrent(now, since time.Time) bool {
-	return currentSharingObservation(o.observedAt, now) && !o.observedAt.Before(since)
+func (o sharingWindowObservation) isCurrent(now, since time.Time, maxAge time.Duration) bool {
+	return currentSharingObservation(o.observedAt, now, maxAge) && !o.observedAt.Before(since)
 }
 
 func (a *Auth) readSharingQuotaHeaders() *sharingHeaderWindows {

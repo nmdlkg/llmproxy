@@ -7,6 +7,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	internalconfig "github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/constant"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/logging"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
@@ -132,6 +133,89 @@ func TestSharedProviderQuotaFreshnessAcrossPartialResponses(t *testing.T) {
 		}
 		check(false)
 	})
+}
+
+func TestSharedQuotaObservationMaxAgeReload(t *testing.T) {
+	for _, passive := range []bool{false, true} {
+		name := "background"
+		if passive {
+			name = "response_headers"
+		}
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				manager := NewManager(nil, &RoundRobinSelector{}, nil)
+				const provider, model = "claude", "shared-quota-max-age"
+				manager.RegisterExecutor(schedulerTestExecutor{provider: provider})
+				shared := registerSharedQuotaAuth(t, manager, provider)
+				registry.GetGlobalRegistry().RegisterClient(shared.ID, provider, []*registry.ModelInfo{{ID: model}})
+				t.Cleanup(func() { registry.GetGlobalRegistry().UnregisterClient(shared.ID) })
+				start := time.Now()
+				shortReset := start.Add(time.Hour)
+				if passive {
+					ctx := logging.WithResponseHeadersHolder(context.Background())
+					logging.SetResponseHeaders(ctx, http.Header{
+						"Anthropic-Ratelimit-Unified-5h-Utilization": {".1"},
+						"Anthropic-Ratelimit-Unified-5h-Reset":       {shortReset.Format(time.RFC3339)},
+						"Anthropic-Ratelimit-Unified-7d-Utilization": {".1"},
+						"Anthropic-Ratelimit-Unified-7d-Reset":       {start.Add(weeklySharingPeriod).Format(time.RFC3339)},
+					})
+					manager.MarkResult(ctx, Result{AuthID: shared.ID, Provider: provider, Success: true})
+				} else if !manager.ObserveSharedProviderQuota(shared, start, []SharedQuotaWindow{
+					{Period: weeklySharingPeriod, ResetAt: start.Add(weeklySharingPeriod), UsedPercent: 10},
+					{Period: shortSharingPeriod, ResetAt: shortReset, UsedPercent: 10},
+				}) {
+					t.Fatal("background observation was rejected")
+				}
+				ctx := constant.WithTenant(context.Background(), "borrower", "")
+				check := func(want bool) {
+					t.Helper()
+					options := cliproxyexecutor.Options{}
+					if _, _, errPick := manager.pickNext(ctx, provider, model, options, nil); (errPick == nil) != want {
+						t.Fatalf("native picker eligibility = %v, want %v", errPick, want)
+					}
+					if _, _, errPick := manager.pickNextLegacy(ctx, provider, model, options, nil); (errPick == nil) != want {
+						t.Fatalf("legacy picker eligibility = %v, want %v", errPick, want)
+					}
+					stored, _ := manager.GetByID(shared.ID)
+					if manager.AllowsRequestSharing(ctx, stored) != want {
+						t.Fatalf("direct manager eligibility differs from %v", want)
+					}
+				}
+				check(true)
+				<-time.After(45 * time.Minute)
+				check(false)
+				cfg := &internalconfig.Config{Tenancy: internalconfig.TenancyConfig{SharedQuotaObservationMaxAge: "24h"}}
+				manager.SetConfig(cfg)
+				check(true)
+				manager.SetConfig(&internalconfig.Config{})
+				check(false)
+				manager.SetConfig(cfg)
+				<-time.After(15 * time.Minute)
+				check(false)
+			})
+		})
+	}
+}
+
+func TestSharedQuotaDemandRetriesExhaustedSelection(t *testing.T) {
+	manager := NewManager(nil, &RoundRobinSelector{}, nil)
+	const provider, model = "claude", "shared-quota-demand"
+	manager.RegisterExecutor(schedulerTestExecutor{provider: provider})
+	shared := registerSharedQuotaAuth(t, manager, provider)
+	registry.GetGlobalRegistry().RegisterClient(shared.ID, provider, []*registry.ModelInfo{{ID: model}})
+	t.Cleanup(func() { registry.GetGlobalRegistry().UnregisterClient(shared.ID) })
+	manager.SetSharedQuotaProbe(func(_ context.Context, ids map[string]struct{}) bool {
+		if _, ok := ids[shared.ID]; !ok || len(ids) != 1 {
+			t.Fatalf("probe targets = %v", ids)
+		}
+		now := time.Now()
+		return manager.ObserveSharedProviderQuota(shared, now, knownSharedQuotaWindows(now))
+	})
+	ctx := constant.WithTenant(context.Background(), "borrower", "")
+	selected, _, _, err := manager.pickNextMixedWithLazyDiscovery(ctx, []string{provider}, model, cliproxyexecutor.Options{}, nil)
+	if err != nil || selected == nil || selected.ID != shared.ID {
+		t.Fatalf("selection after demand = %v, err = %v", selected != nil, err)
+	}
 }
 
 func TestSharedProviderQuotaRetainsKnownShortWindowAcrossOmissions(t *testing.T) {

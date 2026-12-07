@@ -213,6 +213,7 @@ type resultPolicyHolder struct {
 // Manager orchestrates auth lifecycle, selection, execution, and persistence.
 type Manager struct {
 	lazyAntigravityCatalog    func(context.Context, string)
+	requestSharedQuotaProbe   func(context.Context, map[string]struct{}) bool
 	inFlightTracker           *inFlightTracker
 	store                     Store
 	cooldownStore             CooldownStateStore
@@ -339,7 +340,7 @@ func NewManager(store Store, selector Selector, hook Hook) *Manager {
 	if errInFlightConfig == nil {
 		manager.ApplyHomeInFlightPublisherConfig(defaultInFlightConfig)
 	}
-	manager.scheduler = newAuthScheduler(selector)
+	manager.scheduler = newAuthScheduler(selector, manager.sharedQuotaObservationMaxAge)
 	return manager
 }
 

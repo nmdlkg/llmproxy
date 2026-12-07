@@ -1653,6 +1653,9 @@ tenancy:
   # advances the interval, and a user with several credentials has them
   # validated in rotation. Set to 0 to disable.
   validation-interval: "1h"
+  # Maximum age of provider quota observations used for shared routing.
+  # Reloadable. An observation still expires at its provider window reset.
+  # shared-quota-observation-max-age: "30m"
   quota:
     # false = observe-only: usage is still attributed and recorded, but no
     # request is ever denied and the quota check is not consulted at all.
