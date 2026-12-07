@@ -752,7 +752,7 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 				// When no payload chunk has been emitted yet, the conductor may still fail over
 				// to another credential on the same downstream websocket, so do not notify disconnect.
 				if sess != nil {
-					e.invalidateUpstreamConnWithoutDisconnectNotify(sess, conn, "upstream_error", wsErr)
+					e.invalidateUpstreamConnForStreamError(sess, conn, "upstream_error", wsErr)
 					sess.clearActive(conn, readCh)
 					unlockStreamSession()
 				}
@@ -780,7 +780,7 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 				// Publish the downstream disconnect only after an in-stream error was delivered,
 				// see the upstream error branch above.
 				if sess != nil {
-					e.invalidateUpstreamConnWithoutDisconnectNotify(sess, conn, "terminal_failure", streamErr)
+					e.invalidateUpstreamConnForStreamError(sess, conn, "terminal_failure", streamErr)
 					sess.clearActive(conn, readCh)
 					unlockStreamSession()
 				}

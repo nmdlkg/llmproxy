@@ -2,10 +2,12 @@ package executor
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/MoeForge/moego/json"
 	"github.com/gorilla/websocket"
@@ -68,8 +70,11 @@ func TestHomeCodexTerminalStreamFailureUsesFreshDispatchOnNextRequest(t *testing
 	manager.SetConfig(&config.Config{Home: config.HomeConfig{Enabled: true}})
 	manager.PublishHomeDispatch(dispatcher, executionregistry.New(), 1)
 	manager.RegisterExecutor(NewCodexWebsocketsExecutor(&config.Config{}))
+	defer manager.CloseExecutionSession("terminal-home-session")
 
-	ctx := cliproxyexecutor.WithDownstreamWebsocket(context.Background())
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	ctx = cliproxyexecutor.WithDownstreamWebsocket(ctx)
 	opts := cliproxyexecutor.Options{
 		Stream:         true,
 		SourceFormat:   sdktranslator.FormatOpenAIResponse,
@@ -84,14 +89,39 @@ func TestHomeCodexTerminalStreamFailureUsesFreshDispatchOnNextRequest(t *testing
 	if errFirst != nil {
 		t.Fatalf("first ExecuteStream() error = %v", errFirst)
 	}
-	for range first.Chunks {
+	var firstErr error
+	for chunk := range first.Chunks {
+		if chunk.Err != nil {
+			firstErr = chunk.Err
+		}
+	}
+	var statusErr cliproxyexecutor.StatusError
+	if !errors.As(firstErr, &statusErr) || statusErr.StatusCode() != http.StatusBadGateway {
+		t.Fatalf("first stream error = %v, want upstream HTTP 502", firstErr)
+	}
+	if got := dispatcher.calls.Load(); got != 1 {
+		t.Fatalf("Home RPOP calls = %d, want 1 before the next request", got)
 	}
 
 	second, errSecond := manager.ExecuteStream(ctx, []string{"codex"}, request, opts)
 	if errSecond != nil {
 		t.Fatalf("second ExecuteStream() error = %v", errSecond)
 	}
-	for range second.Chunks {
+	var completed bool
+	for chunk := range second.Chunks {
+		if chunk.Err != nil {
+			t.Fatalf("second stream error = %v", chunk.Err)
+		}
+		var event struct {
+			Type string `json:"type"`
+		}
+		if errDecode := json.Unmarshal(chunk.Payload, &event); errDecode != nil {
+			t.Fatalf("decode second stream event: %v", errDecode)
+		}
+		completed = completed || event.Type == "response.completed"
+	}
+	if !completed {
+		t.Fatal("second stream closed without response.completed")
 	}
 	if got := dispatcher.calls.Load(); got != 2 {
 		t.Fatalf("Home RPOP calls = %d, want 2 after terminal failure", got)
@@ -99,6 +129,4 @@ func TestHomeCodexTerminalStreamFailureUsesFreshDispatchOnNextRequest(t *testing
 	if got := connections.Load(); got != 2 {
 		t.Fatalf("websocket connections = %d, want 2", got)
 	}
-
-	manager.CloseExecutionSession("terminal-home-session")
 }
