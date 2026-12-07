@@ -137,6 +137,52 @@ func TestSharedQuotaSupervisorRetriesFailedProbe(t *testing.T) {
 	})
 }
 
+func TestSharedQuotaSupervisorDemandSharesProbeAndRespectsBackoff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		manager := auth.NewManager(nil, &auth.RoundRobinSelector{}, nil)
+		cfg := &config.Config{}
+		cfg.Tenancy.Enabled = true
+		supervisor := newSharedQuotaSupervisor(manager, cfg)
+		supervisor.poll = time.Hour
+		var calls atomic.Int32
+		finish := make(chan struct{})
+		supervisor.fetch = func(context.Context, *config.Config, *auth.Auth) ([]providerquota.Window, error) {
+			if calls.Add(1) == 1 {
+				<-finish
+				return nil, errors.New("synthetic provider failure")
+			}
+			return sharedQuotaProbeFixtureWindows(time.Now().Add(time.Hour)), nil
+		}
+		ctx := constant.WithTenant(context.Background(), "borrower", "")
+		supervisor.start(ctx)
+		defer supervisor.stop()
+		synctest.Wait()
+		registerSharedQuotaProbeFixture(t, manager, "shared", "owner", true)
+		ids := map[string]struct{}{"shared": {}}
+		results := make(chan bool, 2)
+		for range cap(results) {
+			go func() { results <- supervisor.requestProbe(ctx, ids) }()
+		}
+		synctest.Wait()
+		if got := calls.Load(); got != 1 {
+			t.Fatalf("demand started %d probes, want one", got)
+		}
+		close(finish)
+		for range cap(results) {
+			if <-results {
+				t.Fatal("failed probe reported an eligible credential")
+			}
+		}
+		if supervisor.requestProbe(ctx, ids) || calls.Load() != 1 {
+			t.Fatal("request bypassed the probe backoff")
+		}
+		<-time.After(sharedQuotaRetryMin)
+		if !supervisor.requestProbe(ctx, ids) || calls.Load() != 2 {
+			t.Fatal("request did not recover the credential after backoff")
+		}
+	})
+}
+
 func registerSharedQuotaProbeFixture(t *testing.T, manager *auth.Manager, id, owner string, shared bool) *auth.Auth {
 	t.Helper()
 	registered, err := manager.Register(context.Background(), &auth.Auth{

@@ -44,6 +44,7 @@ type scheduledGenerationMeta struct {
 // authScheduler keeps the incremental provider/model scheduling state used by Manager.
 type authScheduler struct {
 	mu                  sync.Mutex
+	sharingMaxAge       func() time.Duration
 	strategy            schedulerStrategy
 	weightedSelector    *WeightedRoundRobinSelector
 	priorityResolver    PriorityResolver
@@ -156,9 +157,10 @@ func restoreReadyViewCursors(view *readyView, state readyViewCursorState) {
 }
 
 // newAuthScheduler constructs an empty scheduler configured for the supplied selector strategy.
-func newAuthScheduler(selector Selector) *authScheduler {
+func newAuthScheduler(selector Selector, sharingMaxAge func() time.Duration) *authScheduler {
 	weighted := UnwrapWeightedRoundRobinSelector(selector)
 	return &authScheduler{
+		sharingMaxAge:       sharingMaxAge,
 		strategy:            selectorStrategy(selector),
 		weightedSelector:    weighted,
 		providers:           make(map[string]*providerScheduler),
@@ -475,7 +477,7 @@ func (s *authScheduler) pickSingleWithStrategy(ctx context.Context, provider, mo
 	providerKey := canonicalSchedulingProvider(provider)
 	modelKey := canonicalModelLookupKey(model)
 	pinnedAuthID := pinnedAuthIDFromMetadata(opts.Metadata)
-	eligibility := authSelectionEligibilityForRequest(ctx, opts)
+	eligibility := authSelectionEligibilityForRequest(ctx, opts, s.sharingMaxAge())
 	preferWebsocket := cliproxyexecutor.DownstreamWebsocket(ctx) && providerPrefersWebsocketTransport(providerKey) && pinnedAuthID == ""
 
 	s.mu.Lock()
@@ -572,7 +574,7 @@ func (s *authScheduler) pickMixedWithStrategy(ctx context.Context, providers []s
 		return picked, providerKey, nil
 	}
 	pinnedAuthID := pinnedAuthIDFromMetadata(opts.Metadata)
-	eligibility := authSelectionEligibilityForRequest(ctx, opts)
+	eligibility := authSelectionEligibilityForRequest(ctx, opts, s.sharingMaxAge())
 	modelKey := canonicalModelLookupKey(model)
 
 	s.mu.Lock()

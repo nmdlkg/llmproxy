@@ -1,10 +1,69 @@
 package auth
 
 import (
+	"context"
 	"math"
 	"strings"
 	"time"
+
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
+	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
 )
+
+// SetSharedQuotaProbe installs the server's request-triggered quota probe callback.
+func (m *Manager) SetSharedQuotaProbe(probe func(context.Context, map[string]struct{}) bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.requestSharedQuotaProbe = probe
+}
+
+func (m *Manager) probeSharedQuotaForRequest(ctx context.Context, providers []string, model string, opts cliproxyexecutor.Options, tried map[string]struct{}) bool {
+	if ctx == nil || ctx.Err() != nil || m.HomeEnabled() {
+		return false
+	}
+	eligibility := m.authSelectionEligibilityForRequest(ctx, opts)
+	if eligibility.userID == "" {
+		return false
+	}
+	ids, probe := m.sharedQuotaProbeCandidates(ctx, providers, model, opts, tried, eligibility)
+	return len(ids) > 0 && probe(ctx, ids)
+}
+
+func (m *Manager) sharedQuotaProbeCandidates(ctx context.Context, providers []string, model string, opts cliproxyexecutor.Options, tried map[string]struct{}, eligibility authSelectionEligibility) (map[string]struct{}, func(context.Context, map[string]struct{}) bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	probe := m.requestSharedQuotaProbe
+	if probe == nil {
+		return nil, nil
+	}
+	providerSet := make(map[string]struct{}, len(providers))
+	for _, provider := range providers {
+		providerSet[canonicalSchedulingProvider(provider)] = struct{}{}
+	}
+	pinnedID := pinnedAuthIDFromMetadata(opts.Metadata)
+	registryRef := registry.GetGlobalRegistry()
+	ids := make(map[string]struct{})
+	for id, candidate := range m.auths {
+		if _, used := tried[id]; used || (pinnedID != "" && id != pinnedID) {
+			continue
+		}
+		provider := canonicalSchedulingProvider(executorKeyFromAuth(candidate))
+		if _, routed := providerSet[provider]; !routed || !candidate.canProbeSharedProviderQuota() || candidate.OwnerUserID() == eligibility.userID {
+			continue
+		}
+		if !eligibility.allowsWithoutSharing(candidate, model) || (model != "" && !m.authSupportsRouteModel(registryRef, candidate, model)) {
+			continue
+		}
+		checkModel := m.selectionModelForAuth(candidate, model)
+		if blocked, _, _ := isAuthBlockedForModelForRequest(ctx, candidate, checkModel, eligibility.now, opts.Headers); blocked {
+			continue
+		}
+		if _, _, current := candidate.currentSharingWindows(eligibility.now, eligibility.sharingMaxAge); !current {
+			ids[id] = struct{}{}
+		}
+	}
+	return ids, probe
+}
 
 const (
 	sharedQuotaRefreshInterval = 20 * time.Minute
@@ -26,7 +85,7 @@ type sharedProviderQuota struct {
 	shortObservedAt time.Time
 }
 
-func (q *sharedProviderQuota) refreshAt() time.Time {
+func (q *sharedProviderQuota) refreshAt(maxAge time.Duration) time.Time {
 	if q == nil {
 		return time.Time{}
 	}
@@ -34,7 +93,7 @@ func (q *sharedProviderQuota) refreshAt() time.Time {
 		(!q.shortObservedAt.Equal(q.observedAt) || !q.short.isCurrent(q.observedAt))) {
 		return q.observedAt.Add(sharedQuotaIncompleteDelay)
 	}
-	next := q.observedAt.Add(sharedQuotaRefreshInterval)
+	next := q.observedAt.Add(min(sharedQuotaRefreshInterval, maxAge))
 	for _, window := range []sharingWindow{q.weekly, q.short} {
 		if window.period == 0 {
 			continue
@@ -84,6 +143,7 @@ type SharedProviderQuotaTarget struct {
 
 // SharedProviderQuotaTargets lists only enabled, user-owned shared OAuth credentials.
 func (m *Manager) SharedProviderQuotaTargets() []SharedProviderQuotaTarget {
+	maxAge := m.sharedQuotaObservationMaxAge()
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	var targets []SharedProviderQuotaTarget
@@ -92,7 +152,7 @@ func (m *Manager) SharedProviderQuotaTargets() []SharedProviderQuotaTarget {
 			targets = append(targets, SharedProviderQuotaTarget{
 				Credential: a.Clone(),
 				Revision:   a.sharedQuotaRevision,
-				RefreshAt:  a.sharedProviderQuota.refreshAt(),
+				RefreshAt:  a.sharedProviderQuota.refreshAt(maxAge),
 			})
 		}
 	}
@@ -116,7 +176,7 @@ func (m *Manager) SharedProviderQuotaProbeCurrent(probe *Auth) bool {
 // ObserveSharedProviderQuota installs a normalized account-wide observation
 // without mutating live cooldown state or passive response headers.
 func (m *Manager) ObserveSharedProviderQuota(credential *Auth, observedAt time.Time, windows []SharedQuotaWindow) bool {
-	if credential == nil || !currentSharingObservation(observedAt, time.Now()) {
+	if credential == nil || !currentSharingObservation(observedAt, time.Now(), m.sharedQuotaObservationMaxAge()) {
 		return false
 	}
 	next := &sharedProviderQuota{observedAt: observedAt}

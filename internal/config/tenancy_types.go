@@ -1,5 +1,10 @@
 package config
 
+import (
+	"strings"
+	"time"
+)
+
 // Fork-owned multi-tenancy configuration. Kept out of config_types.go so
 // upstream merges do not conflict with fork declarations.
 
@@ -23,6 +28,10 @@ type TenancyConfig struct {
 	// request so their OAuth token is validated by real traffic. Duration string, e.g. "1h".
 	ValidationInterval string `yaml:"validation-interval,omitempty" json:"validation-interval,omitempty"`
 
+	// SharedQuotaObservationMaxAge sets how long provider quota observations
+	// can qualify an account for sharing. The default is 30m.
+	SharedQuotaObservationMaxAge string `yaml:"shared-quota-observation-max-age,omitempty" json:"shared-quota-observation-max-age,omitempty"`
+
 	// Quota configures per-user quota limits and USD cost accounting.
 	Quota TenancyQuota `yaml:"quota" json:"quota"`
 
@@ -36,6 +45,15 @@ type TenancyConfig struct {
 	// honor OpenRouter cost-basis settings without changing its server-owned
 	// constructor. It is runtime-only; OpenRouter remains the human-facing key.
 	Pricing OpenRouterConfig `yaml:"-" json:"-"`
+}
+
+const DefaultSharedQuotaObservationMaxAge = 30 * time.Minute
+
+func (t TenancyConfig) SharedQuotaMaxAge() time.Duration {
+	if age, err := time.ParseDuration(strings.TrimSpace(t.SharedQuotaObservationMaxAge)); err == nil && age > 0 {
+		return age
+	}
+	return DefaultSharedQuotaObservationMaxAge
 }
 
 // TenancyQuota configures per-user quota limits derived from contributed credentials.

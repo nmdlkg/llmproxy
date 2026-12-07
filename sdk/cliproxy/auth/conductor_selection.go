@@ -116,6 +116,7 @@ type authSelectionEligibility struct {
 	disallowFreeAuth bool
 	userID           string
 	now              time.Time
+	sharingMaxAge    time.Duration
 }
 
 func withRequiredAuthKind(ctx context.Context, requiredKind string) context.Context {
@@ -134,13 +135,14 @@ func credentialPolicyFromContext(ctx context.Context) string {
 	return policy
 }
 
-func authSelectionEligibilityForRequest(ctx context.Context, opts cliproxyexecutor.Options) authSelectionEligibility {
+func authSelectionEligibilityForRequest(ctx context.Context, opts cliproxyexecutor.Options, sharingMaxAge time.Duration) authSelectionEligibility {
 	tenant, _ := constant.TenantFromContext(ctx)
 	eligibility := authSelectionEligibility{
 		decisions:        opts.SourceFormat == translator.FormatOpenAIDecisions,
 		disallowFreeAuth: disallowFreeAuthFromMetadata(opts.Metadata),
 		userID:           tenant.ID,
 		now:              time.Now(),
+		sharingMaxAge:    sharingMaxAge,
 	}
 	if ctx != nil {
 		eligibility.requiredKind, _ = ctx.Value(requiredAuthKindContextKey{}).(string)
@@ -149,7 +151,15 @@ func authSelectionEligibilityForRequest(ctx context.Context, opts cliproxyexecut
 	return eligibility
 }
 
+func (m *Manager) authSelectionEligibilityForRequest(ctx context.Context, opts cliproxyexecutor.Options) authSelectionEligibility {
+	return authSelectionEligibilityForRequest(ctx, opts, m.sharedQuotaObservationMaxAge())
+}
+
 func (e authSelectionEligibility) allows(auth *Auth, model string) bool {
+	return e.allowsWithoutSharing(auth, model) && auth.allowsSharingWithMaxAge(e.userID, e.now, e.sharingMaxAge)
+}
+
+func (e authSelectionEligibility) allowsWithoutSharing(auth *Auth, model string) bool {
 	if auth == nil {
 		return false
 	}
@@ -162,7 +172,7 @@ func (e authSelectionEligibility) allows(auth *Auth, model string) bool {
 	if e.disallowFreeAuth && isFreeCodexAuth(auth) {
 		return false
 	}
-	return auth.allowsModelProtocol(model, e.decisions) && auth.allowsSharing(e.userID, e.now)
+	return auth.allowsModelProtocol(model, e.decisions)
 }
 
 // DecisionsProvidersForModel resolves the public name against each credential's own routes.
@@ -2052,7 +2062,7 @@ func (m *Manager) shouldRetryAfterErrorWithAttempted(ctx context.Context, opts c
 		}
 		return *retryAfter, true
 	}
-	eligibility := authSelectionEligibilityForRequest(ctx, opts)
+	eligibility := m.authSelectionEligibilityForRequest(ctx, opts)
 	pinnedAuthID := pinnedAuthIDFromMetadata(opts.Metadata)
 	if committedID := committedAntigravityCredentialID(ctx); committedID != "" {
 		if pinnedAuthID != "" && pinnedAuthID != committedID {
@@ -2604,7 +2614,7 @@ func (m *Manager) pickNextLegacy(ctx context.Context, provider, model string, op
 	setAntigravityKeepaliveMetadata(&opts, !isCountTokensOperationMetadata(opts.Metadata) && cliproxysession.IsAntigravityPromptCacheKeepalivePayload(opts.OriginalRequest) && hasAntigravityProvider([]string{provider}))
 
 	pinnedAuthID := pinnedAuthIDFromMetadata(opts.Metadata)
-	eligibility := authSelectionEligibilityForRequest(ctx, opts)
+	eligibility := m.authSelectionEligibilityForRequest(ctx, opts)
 	pluginScheduler, schedulerAcross := m.snapshotPluginScheduler()
 
 	m.mu.RLock()
@@ -3033,7 +3043,7 @@ func (m *Manager) pickNext(ctx context.Context, provider, model string, opts cli
 	if opts.SourceFormat == translator.FormatOpenAIDecisions || m.hasPluginScheduler() || !m.useSchedulerFastPath() {
 		return m.pickNextLegacy(ctx, provider, model, opts, tried)
 	}
-	eligibility := authSelectionEligibilityForRequest(ctx, opts)
+	eligibility := m.authSelectionEligibilityForRequest(ctx, opts)
 	targetKey := canonicalSchedulingProvider(provider)
 	if strings.TrimSpace(model) != "" || targetKey == "codex" {
 		m.mu.RLock()
@@ -3108,7 +3118,7 @@ func (m *Manager) HasAlternativeTargetForModel(ctx context.Context, providers []
 	if len(providerSet) == 0 {
 		return false
 	}
-	eligibility := authSelectionEligibilityForRequest(ctx, opts)
+	eligibility := m.authSelectionEligibilityForRequest(ctx, opts)
 	modelKey := canonicalModelKey(model)
 	registryRef := registry.GetGlobalRegistry()
 
@@ -3163,7 +3173,7 @@ func (m *Manager) pickNextMixedLegacy(ctx context.Context, providers []string, m
 	setAntigravityKeepaliveMetadata(&opts, !isCountTokensOperationMetadata(opts.Metadata) && cliproxysession.IsAntigravityPromptCacheKeepalivePayload(opts.OriginalRequest) && hasAntigravityProvider(providers))
 
 	pinnedAuthID := pinnedAuthIDFromMetadata(opts.Metadata)
-	eligibility := authSelectionEligibilityForRequest(ctx, opts)
+	eligibility := m.authSelectionEligibilityForRequest(ctx, opts)
 
 	providerSet := make(map[string]struct{}, len(providers))
 	for _, provider := range providers {
@@ -3415,7 +3425,7 @@ func (m *Manager) pickNextMixed(ctx context.Context, providers []string, model s
 	if len(eligibleProviders) == 0 {
 		return nil, nil, "", &Error{Code: "auth_not_found", Message: "no auth available"}
 	}
-	eligibility := authSelectionEligibilityForRequest(ctx, opts)
+	eligibility := m.authSelectionEligibilityForRequest(ctx, opts)
 	providerSet := make(map[string]struct{}, len(eligibleProviders))
 	for _, providerKey := range eligibleProviders {
 		providerSet[providerKey] = struct{}{}
@@ -3574,7 +3584,7 @@ func (m *Manager) inspectPoolAvailabilityForModelAt(
 	excludeZeroWeight := selectorExcludesZeroWeight(m.Selector())
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	eligibility := authSelectionEligibilityForRequest(ctx, opts)
+	eligibility := m.authSelectionEligibilityForRequest(ctx, opts)
 	pinnedAuthID := ""
 	if !ignorePinned {
 		pinnedAuthID = pinnedAuthIDFromMetadata(opts.Metadata)
@@ -3816,7 +3826,7 @@ func (m *Manager) warnLogAuthUnavailable(ctx context.Context, providers []string
 	now := time.Now()
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	eligibility := authSelectionEligibilityForRequest(ctx, opts)
+	eligibility := m.authSelectionEligibilityForRequest(ctx, opts)
 	pinnedAuthID := pinnedAuthIDFromMetadata(opts.Metadata)
 	providerSet := make(map[string]struct{}, len(providers))
 	for _, p := range providers {

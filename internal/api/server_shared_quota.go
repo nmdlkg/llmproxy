@@ -18,6 +18,7 @@ const (
 	sharedQuotaPollInterval = 10 * time.Second
 	sharedQuotaRetryMin     = 30 * time.Second
 	sharedQuotaRetryMax     = 5 * time.Minute
+	sharedQuotaRequestWait  = time.Second
 )
 
 type sharedQuotaSupervisor struct {
@@ -25,6 +26,7 @@ type sharedQuotaSupervisor struct {
 	fetch   func(context.Context, *config.Config, *auth.Auth) ([]providerquota.Window, error)
 	poll    time.Duration
 	wake    chan struct{}
+	demand  chan sharedQuotaDemand
 
 	mu           sync.Mutex
 	enabled      bool
@@ -42,7 +44,41 @@ func newSharedQuotaSupervisor(manager *auth.Manager, cfg *config.Config) *shared
 	}
 	return &sharedQuotaSupervisor{
 		manager: manager, fetch: providerquota.Fetch, poll: sharedQuotaPollInterval,
-		enabled: cfg.Tenancy.Enabled, proxyURL: cfg.ProxyURL, wake: make(chan struct{}, 1),
+		enabled: cfg.Tenancy.Enabled, proxyURL: cfg.ProxyURL, wake: make(chan struct{}, 1), demand: make(chan sharedQuotaDemand),
+	}
+}
+
+type sharedQuotaDemand struct {
+	ctx  context.Context
+	ids  map[string]struct{}
+	done chan bool
+}
+
+func (s *sharedQuotaSupervisor) requestProbe(ctx context.Context, ids map[string]struct{}) bool {
+	s.mu.Lock()
+	done := s.done
+	enabled := s.enabled && !s.stopped
+	s.mu.Unlock()
+	if done == nil || !enabled {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, sharedQuotaRequestWait)
+	defer cancel()
+	request := sharedQuotaDemand{ctx: ctx, ids: ids, done: make(chan bool, 1)}
+	select {
+	case s.demand <- request:
+	case <-done:
+		return false
+	case <-ctx.Done():
+		return false
+	}
+	select {
+	case observed := <-request.done:
+		return observed
+	case <-done:
+		return false
+	case <-ctx.Done():
+		return false
 	}
 }
 
@@ -138,6 +174,7 @@ func (s *sharedQuotaSupervisor) run(ctx context.Context) {
 
 	running := make(map[string]sharedQuotaJob)
 	retries := make(map[string]sharedQuotaRetry)
+	waiters := make(map[chan bool]sharedQuotaDemand)
 	queue, cfg, configCtx := s.queue(ctx, running, retries)
 	var outcomes [sharedQuotaOutcomeCount]int
 	report := func() {
@@ -173,16 +210,73 @@ func (s *sharedQuotaSupervisor) run(ctx context.Context) {
 			return
 		case <-ticker.C:
 			report()
+			for done, request := range waiters {
+				if request.ctx.Err() != nil {
+					delete(waiters, done)
+				}
+			}
 			queue, cfg, configCtx = s.queue(ctx, running, retries)
 		case <-s.wake:
 			clear(retries)
 			queue, cfg, configCtx = s.queue(ctx, running, retries)
+		case request := <-s.demand:
+			queue, cfg, configCtx = s.queue(ctx, running, retries)
+			scheduleSharedQuotaDemand(request, queue, running, waiters)
 		case result := <-results:
-			delete(running, result.job.target.Credential.ID)
-			outcomes[s.acceptResult(result, retries)]++
+			id := result.job.target.Credential.ID
+			delete(running, id)
+			outcome := s.acceptResult(result, retries)
+			outcomes[outcome]++
 			result.job.cancel()
+			var observed *auth.Auth
+			if len(waiters) > 0 && outcome == sharedQuotaObservedWeekly {
+				observed, _ = s.manager.GetByID(id)
+			}
+			for done, request := range waiters {
+				if request.ctx.Err() != nil {
+					delete(waiters, done)
+					continue
+				}
+				if _, requested := request.ids[id]; requested {
+					delete(request.ids, id)
+					eligible := observed != nil && s.manager.AllowsRequestSharing(request.ctx, observed)
+					if eligible || len(request.ids) == 0 {
+						done <- eligible
+						delete(waiters, done)
+					}
+				}
+			}
 		}
 	}
+}
+
+func scheduleSharedQuotaDemand(request sharedQuotaDemand, queue []auth.SharedProviderQuotaTarget, running map[string]sharedQuotaJob, waiters map[chan bool]sharedQuotaDemand) {
+	if request.ctx.Err() != nil {
+		return
+	}
+	pending := make(map[string]struct{})
+	for id := range request.ids {
+		if _, active := running[id]; active {
+			pending[id] = struct{}{}
+		}
+	}
+	for _, target := range queue {
+		id := target.Credential.ID
+		if _, requested := request.ids[id]; requested {
+			pending[id] = struct{}{}
+		}
+	}
+	if len(pending) == 0 {
+		request.done <- false
+		return
+	}
+	sort.SliceStable(queue, func(i, j int) bool {
+		_, first := pending[queue[i].Credential.ID]
+		_, second := pending[queue[j].Credential.ID]
+		return first && !second
+	})
+	request.ids = pending
+	waiters[request.done] = request
 }
 
 func (s *sharedQuotaSupervisor) queue(

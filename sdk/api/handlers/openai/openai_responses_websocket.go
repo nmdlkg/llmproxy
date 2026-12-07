@@ -798,7 +798,7 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 		// Prefer the current manager view so hot-reloaded transport eligibility is
 		// observed even when the execution session still holds an older auth snapshot.
 		if auth, ok := h.AuthManager.GetByID(authID); ok {
-			if !auth.AllowsRequestSharing(c.Request.Context()) {
+			if !h.AuthManager.AllowsRequestSharing(c.Request.Context(), auth) {
 				return nil, false, false
 			}
 			return auth, false, true

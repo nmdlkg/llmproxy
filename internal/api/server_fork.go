@@ -63,6 +63,9 @@ func newForkRuntime(cfg *config.Config, configFilePath string, authManager *auth
 			f.tenancyService = tenancyService
 			if tenancyService != nil {
 				f.sharedQuotaSupervisor = newSharedQuotaSupervisor(authManager, cfg)
+				if f.sharedQuotaSupervisor != nil {
+					authManager.SetSharedQuotaProbe(f.sharedQuotaSupervisor.requestProbe)
+				}
 			}
 		}
 	}

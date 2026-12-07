@@ -7,7 +7,38 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
+
+func TestSharedQuotaObservationMaxAgeConfig(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		want  time.Duration
+	}{
+		{"", 30 * time.Minute},
+		{"24h", 24 * time.Hour},
+		{"1d", 0},
+		{"-1h", 0},
+		{"0s", 0},
+	} {
+		t.Run(tc.value, func(t *testing.T) {
+			data := "port: 8317\ntenancy:\n  shared-quota-observation-max-age: \"" + tc.value + "\"\n"
+			cfg, err := ParseConfigBytes([]byte(data))
+			if tc.want == 0 {
+				if err == nil || !strings.Contains(err.Error(), "tenancy.shared-quota-observation-max-age") {
+					t.Fatalf("expected a config error for %q, got %v", tc.value, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := cfg.CloneForRuntime().Tenancy.SharedQuotaMaxAge(); got != tc.want {
+				t.Fatalf("runtime max age = %s, want %s", got, tc.want)
+			}
+		})
+	}
+}
 
 // forkConfigSnapshot captures every fork-owned config section, including the
 // runtime-only Tenancy.Pricing copy that JSON tags would otherwise hide.
