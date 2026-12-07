@@ -130,8 +130,8 @@ func TestMarkResult_CodexPlanModelUnsupported_NegativeDisablesPropagation(t *tes
 	if next := modelRetryAfter(t, m, "edu-2", "gpt-6-luna"); !next.IsZero() {
 		t.Fatalf("edu-2 must not be cooled when tier-wide cooldown is disabled, got %v", next)
 	}
-	// Legacy per-credential model-support cooldown still applies.
-	if next := modelRetryAfter(t, m, "edu-1", "gpt-6-luna"); next.Before(before.Add(modelSupportRetryAfter - time.Hour)) {
-		t.Fatalf("edu-1 NextRetryAfter = %v, want legacy ~%v", next, modelSupportRetryAfter)
+	next := modelRetryAfter(t, m, "edu-1", "gpt-6-luna")
+	if next.Before(before.Add(11*time.Hour)) || next.After(before.Add(13*time.Hour)) {
+		t.Fatalf("edu-1 NextRetryAfter = %v, want about 12h after %v", next, before)
 	}
 }
