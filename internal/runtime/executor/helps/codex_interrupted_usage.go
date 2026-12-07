@@ -5,8 +5,8 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/MoeForge/moego/ojson"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/usage"
-	"github.com/tidwall/gjson"
 	"github.com/tiktoken-go/tokenizer"
 )
 
@@ -37,10 +37,10 @@ func (r *UsageReporter) ObserveCodexOutputDelta(payload []byte) {
 	if r == nil || len(payload) == 0 {
 		return
 	}
-	if !isCodexOutputDeltaEvent(gjson.GetBytes(payload, "type").String()) {
+	if !isCodexOutputDeltaEvent(ojson.GetBytesNoCopy(payload, "type").String()) {
 		return
 	}
-	delta := gjson.GetBytes(payload, "delta").String()
+	delta := ojson.GetBytesNoCopy(payload, "delta").String()
 	if delta == "" {
 		return
 	}

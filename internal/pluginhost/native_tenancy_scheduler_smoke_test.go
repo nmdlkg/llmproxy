@@ -50,6 +50,8 @@ func TestNativeTenancySchedulerSmoke(t *testing.T) {
 		t.Fatalf("capabilities = %+v", plugin.Capabilities)
 	}
 
+	host.RegisterPluginForTest("tenancy-scheduler", plugin)
+
 	headers := http.Header{}
 	headers.Set("x-codex-primary-used-percent", "10")
 	headers.Set("x-codex-primary-window-minutes", "300")
@@ -64,9 +66,11 @@ func TestNativeTenancySchedulerSmoke(t *testing.T) {
 	if _, errPick := plugin.Capabilities.Scheduler.Pick(ctx, request); errPick != nil {
 		t.Fatal(errPick)
 	}
-	plugin.Capabilities.UsagePlugin.HandleUsage(ctx, pluginapi.UsageRecord{
+	if errUsage := host.HandleUsage(ctx, pluginapi.UsageRecord{
 		AuthID: "exhausted", Provider: "codex", Model: "gpt-5", Generate: true, RequestedAt: time.Now(), ResponseHeaders: headers,
-	})
+	}); errUsage != nil {
+		t.Fatal(errUsage)
+	}
 	for i := 0; i < 3; i++ {
 		response, errPick := plugin.Capabilities.Scheduler.Pick(ctx, request)
 		if errPick != nil || !response.Handled || response.AuthID != "fresh" {

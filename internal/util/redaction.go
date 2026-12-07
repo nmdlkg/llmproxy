@@ -49,7 +49,7 @@ func redactSensitiveLogJSONValue(value any) any {
 	switch typed := value.(type) {
 	case map[string]any:
 		for key, child := range typed {
-			if isSensitiveLogField(key) {
+			if isSensitiveLogField(key, child) {
 				typed[key] = logRedactedValue
 				continue
 			}
@@ -63,8 +63,14 @@ func redactSensitiveLogJSONValue(value any) any {
 	return value
 }
 
-func isSensitiveLogField(key string) bool {
+func isSensitiveLogField(key string, value any) bool {
 	normalized := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(key), "[]"))
+	if _, numeric := value.(json.Number); numeric {
+		switch normalized {
+		case "prompt_tokens", "completion_tokens", "total_tokens", "input_tokens", "output_tokens", "cached_tokens", "reasoning_tokens":
+			return false
+		}
+	}
 	if normalized == "authorization" || normalized == "cookie" || normalized == "set-cookie" || normalized == "password" {
 		return true
 	}
@@ -81,7 +87,7 @@ func containsSensitiveLogField(value any) bool {
 	switch typed := value.(type) {
 	case map[string]any:
 		for key, child := range typed {
-			if isSensitiveLogField(key) || containsSensitiveLogField(child) {
+			if isSensitiveLogField(key, child) || containsSensitiveLogField(child) {
 				return true
 			}
 		}

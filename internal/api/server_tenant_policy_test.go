@@ -38,6 +38,10 @@ func TestTenantPolicyRouteMatrix(t *testing.T) {
 		{method: http.MethodPost, path: "/backend-api/codex/responses", body: `{"model":"quota-original"}`},
 		{method: http.MethodPost, path: "/backend-api/codex/alpha/search", body: `{"model":"quota-original"}`},
 		{method: http.MethodGet, path: "/v1beta/models"},
+		{method: http.MethodGet, path: "/muse-code/models"},
+		{method: http.MethodGet, path: "/muse-code/config"},
+		{method: http.MethodPost, path: "/muse-code/search", body: `{}`},
+		{method: http.MethodPost, path: "/muse-code/browser_open", body: `{}`},
 		{method: http.MethodGet, path: "/v1/realtime?call_id=call-1"},
 		{method: http.MethodPost, path: "/v1/realtime", body: `{"model":"quota-original"}`},
 		{method: http.MethodPost, path: "/v1/realtime/calls", body: `{"model":"quota-original"}`},
@@ -66,10 +70,11 @@ func TestTenantPolicyRouteMatrix(t *testing.T) {
 	nonPolicyRoutes := []struct {
 		method string
 		path   string
+		status int
 	}{
-		{method: http.MethodPost, path: "/v1/realtime/client_secrets"},
-		{method: http.MethodPost, path: "/v1/realtime/sessions"},
-		{method: http.MethodPost, path: "/v1/realtime/transcription_sessions"},
+		{method: http.MethodPost, path: "/v1/realtime/client_secrets", status: http.StatusForbidden},
+		{method: http.MethodPost, path: "/v1/realtime/sessions", status: http.StatusForbidden},
+		{method: http.MethodPost, path: "/v1/realtime/transcription_sessions", status: http.StatusNotImplemented},
 	}
 	for _, route := range nonPolicyRoutes {
 		t.Run("non-policy "+route.method+" "+route.path, func(t *testing.T) {
@@ -77,8 +82,8 @@ func TestTenantPolicyRouteMatrix(t *testing.T) {
 			request.Header.Set("Authorization", "Bearer "+apiKey)
 			response := httptest.NewRecorder()
 			server.engine.ServeHTTP(response, request)
-			if response.Code == http.StatusTooManyRequests {
-				t.Fatalf("status = 429 on a route without tenancy policy; body=%s", response.Body.String())
+			if response.Code != route.status {
+				t.Fatalf("status = %d, want %d; body=%s", response.Code, route.status, response.Body.String())
 			}
 		})
 	}
