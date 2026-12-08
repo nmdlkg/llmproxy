@@ -110,6 +110,7 @@ func TestProviderQuotaFetchSingleflightAndTokenAwareCache(t *testing.T) {
 
 func TestProviderQuotaLimitsOwnedCredentials(t *testing.T) {
 	harness := newUserTestHarness(t, true)
+	harness.handler.quotaFetchSlots = make(chan struct{}, providerQuotaMaxCredentials)
 	for index := 0; index < providerQuotaMaxCredentials+1; index++ {
 		harness.writeCredential(t, fmt.Sprintf("owner-%02d.json", index), "user-a", false)
 	}
