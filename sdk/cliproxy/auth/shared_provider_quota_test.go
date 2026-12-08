@@ -218,6 +218,43 @@ func TestSharedQuotaDemandRetriesExhaustedSelection(t *testing.T) {
 	}
 }
 
+func TestClaudeSharedQuotaAcceptsExplicitlyIdleShortWindow(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		manager := NewManager(nil, &RoundRobinSelector{}, nil)
+		credential := registerSharedQuotaAuth(t, manager, "claude")
+		borrower := constant.WithTenant(context.Background(), "borrower", "")
+		start := time.Now()
+		windows := knownSharedQuotaWindows(start)
+		windows[1].ResetAt = start.Add(time.Minute)
+		windows[1].UsedPercent = 100
+		if !manager.ObserveSharedProviderQuota(credential, start, windows) {
+			t.Fatal("could not store initial observation")
+		}
+		<-time.After(2 * time.Minute)
+		windows[1] = SharedQuotaWindow{Period: shortSharingPeriod}
+		if !manager.ObserveSharedProviderQuota(credential, time.Now(), windows) {
+			t.Fatal("could not store incomplete observation")
+		}
+		snapshot, _ := manager.GetByID(credential.ID)
+		if manager.AllowsRequestSharing(borrower, snapshot) {
+			t.Fatal("missing reset without an explicit idle signal allowed sharing")
+		}
+		<-time.After(time.Second)
+		windows[1].Inactive = true
+		if !manager.ObserveSharedProviderQuota(credential, time.Now(), windows) {
+			t.Fatal("could not store idle observation")
+		}
+		snapshot, _ = manager.GetByID(credential.ID)
+		if !manager.AllowsRequestSharing(borrower, snapshot) {
+			t.Fatal("explicitly idle short window prevented sharing after reset")
+		}
+		<-time.After(sharingObservationMaxAge + time.Second)
+		if manager.AllowsRequestSharing(borrower, snapshot) {
+			t.Fatal("expired idle observation still allowed sharing")
+		}
+	})
+}
+
 func TestSharedProviderQuotaRetainsKnownShortWindowAcrossOmissions(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		manager := NewManager(nil, &RoundRobinSelector{}, nil)

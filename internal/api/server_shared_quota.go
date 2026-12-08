@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"math"
 	"sort"
 	"sync"
@@ -22,15 +23,17 @@ const (
 )
 
 type sharedQuotaSupervisor struct {
-	manager *auth.Manager
-	fetch   func(context.Context, *config.Config, *auth.Auth) ([]providerquota.Window, error)
-	poll    time.Duration
-	wake    chan struct{}
-	demand  chan sharedQuotaDemand
+	manager     *auth.Manager
+	fetch       func(context.Context, *config.Config, *auth.Auth) ([]providerquota.Window, error)
+	claudeUsage *providerquota.ClaudeUsageCache
+	poll        time.Duration
+	wake        chan struct{}
+	demand      chan sharedQuotaDemand
 
 	mu           sync.Mutex
 	enabled      bool
 	proxyURL     string
+	maxAge       string
 	configCtx    context.Context
 	configCancel context.CancelFunc
 	cancel       context.CancelFunc
@@ -44,7 +47,8 @@ func newSharedQuotaSupervisor(manager *auth.Manager, cfg *config.Config) *shared
 	}
 	return &sharedQuotaSupervisor{
 		manager: manager, fetch: providerquota.Fetch, poll: sharedQuotaPollInterval,
-		enabled: cfg.Tenancy.Enabled, proxyURL: cfg.ProxyURL, wake: make(chan struct{}, 1), demand: make(chan sharedQuotaDemand),
+		enabled: cfg.Tenancy.Enabled, proxyURL: cfg.ProxyURL, maxAge: cfg.Tenancy.SharedQuotaObservationMaxAge,
+		wake: make(chan struct{}, 1), demand: make(chan sharedQuotaDemand),
 	}
 }
 
@@ -88,10 +92,11 @@ func (s *sharedQuotaSupervisor) setConfig(cfg *config.Config) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.enabled == cfg.Tenancy.Enabled && s.proxyURL == cfg.ProxyURL {
+	if s.enabled == cfg.Tenancy.Enabled && s.proxyURL == cfg.ProxyURL && s.maxAge == cfg.Tenancy.SharedQuotaObservationMaxAge {
 		return
 	}
 	s.enabled, s.proxyURL = cfg.Tenancy.Enabled, cfg.ProxyURL
+	s.maxAge = cfg.Tenancy.SharedQuotaObservationMaxAge
 	if s.configCancel != nil {
 		s.configCancel()
 		s.configCtx, s.configCancel = nil, nil
@@ -147,6 +152,7 @@ type sharedQuotaResult struct {
 	observedAt time.Time
 	windows    []providerquota.Window
 	err        error
+	retryAt    time.Time
 }
 
 type sharedQuotaRetry struct {
@@ -175,7 +181,7 @@ func (s *sharedQuotaSupervisor) run(ctx context.Context) {
 	running := make(map[string]sharedQuotaJob)
 	retries := make(map[string]sharedQuotaRetry)
 	waiters := make(map[chan bool]sharedQuotaDemand)
-	queue, cfg, configCtx := s.queue(ctx, running, retries)
+	queue, cfg, configCtx := s.queue(ctx, running, retries, nil)
 	var outcomes [sharedQuotaOutcomeCount]int
 	report := func() {
 		if outcomes[sharedQuotaObservedWeekly]+outcomes[sharedQuotaMissingWeekly]+outcomes[sharedQuotaFailed] == 0 {
@@ -215,12 +221,12 @@ func (s *sharedQuotaSupervisor) run(ctx context.Context) {
 					delete(waiters, done)
 				}
 			}
-			queue, cfg, configCtx = s.queue(ctx, running, retries)
+			queue, cfg, configCtx = s.queue(ctx, running, retries, nil)
 		case <-s.wake:
 			clear(retries)
-			queue, cfg, configCtx = s.queue(ctx, running, retries)
+			queue, cfg, configCtx = s.queue(ctx, running, retries, nil)
 		case request := <-s.demand:
-			queue, cfg, configCtx = s.queue(ctx, running, retries)
+			queue, cfg, configCtx = s.queue(ctx, running, retries, request.ids)
 			scheduleSharedQuotaDemand(request, queue, running, waiters)
 		case result := <-results:
 			id := result.job.target.Credential.ID
@@ -280,10 +286,10 @@ func scheduleSharedQuotaDemand(request sharedQuotaDemand, queue []auth.SharedPro
 }
 
 func (s *sharedQuotaSupervisor) queue(
-	ctx context.Context, running map[string]sharedQuotaJob, retries map[string]sharedQuotaRetry,
+	ctx context.Context, running map[string]sharedQuotaJob, retries map[string]sharedQuotaRetry, requested map[string]struct{},
 ) ([]auth.SharedProviderQuotaTarget, *config.Config, context.Context) {
 	s.mu.Lock()
-	enabled, proxyURL := s.enabled, s.proxyURL
+	enabled, proxyURL, maxAge := s.enabled, s.proxyURL, s.maxAge
 	if s.configCtx == nil {
 		s.configCtx, s.configCancel = context.WithCancel(ctx)
 	}
@@ -294,6 +300,7 @@ func (s *sharedQuotaSupervisor) queue(
 	}
 	cfg := &config.Config{}
 	cfg.ProxyURL = proxyURL
+	cfg.Tenancy.SharedQuotaObservationMaxAge = maxAge
 	now := time.Now()
 	targets := s.manager.SharedProviderQuotaTargets()
 	known := make(map[string]auth.SharedProviderQuotaTarget, len(targets))
@@ -301,7 +308,8 @@ func (s *sharedQuotaSupervisor) queue(
 	for _, target := range targets {
 		id := target.Credential.ID
 		known[id] = target
-		if _, pending := running[id]; pending || target.RefreshAt.After(now) {
+		_, demand := requested[id]
+		if _, pending := running[id]; pending || (target.RefreshAt.After(now) && !(demand && target.Credential.Provider == "claude")) {
 			continue
 		}
 		retry := retries[id]
@@ -337,6 +345,14 @@ func (s *sharedQuotaSupervisor) probe(job sharedQuotaJob) sharedQuotaResult {
 		return result
 	}
 	result.observedAt = time.Now()
+	if s.claudeUsage != nil && job.target.Credential.Provider == "claude" {
+		usage, err := s.claudeUsage.Read(job.ctx, job.cfg, job.target.Credential)
+		result.windows, result.err, result.retryAt = usage.Windows, err, usage.RetryAt
+		if err == nil {
+			result.observedAt = usage.ObservedAt
+		}
+		return result
+	}
 	result.windows, result.err = s.fetch(job.ctx, job.cfg, job.target.Credential)
 	return result
 }
@@ -356,6 +372,9 @@ func (s *sharedQuotaSupervisor) acceptResult(result sharedQuotaResult, retries m
 		}
 		retry.delay = min(max(retry.delay*2, sharedQuotaRetryMin), sharedQuotaRetryMax)
 		retry.due = time.Now().Add(retry.delay)
+		if errors.Is(result.err, providerquota.ErrUsageRateLimited) && result.retryAt.After(retry.due) {
+			retry.due = result.retryAt
+		}
 		retries[credential.ID] = retry
 		return sharedQuotaFailed
 	}
@@ -393,6 +412,7 @@ func normalizedSharedQuotaWindows(windows []providerquota.Window, observedAt tim
 			if window.ResetAt != nil {
 				next.ResetAt = *window.ResetAt
 			}
+			next.Inactive = window.Inactive && window.WindowSeconds == shortSeconds
 			if window.WindowSeconds == weeklySeconds {
 				weeklyCount++
 				weeklyKnown = next.ResetAt.After(observedAt) && next.UsedPercent >= 0 && next.UsedPercent <= 100

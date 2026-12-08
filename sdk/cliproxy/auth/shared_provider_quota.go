@@ -76,6 +76,8 @@ type SharedQuotaWindow struct {
 	Period      time.Duration
 	ResetAt     time.Time
 	UsedPercent float64
+	// Inactive marks an explicitly idle Claude 5-hour window.
+	Inactive bool
 }
 
 type sharedProviderQuota struct {
@@ -95,7 +97,7 @@ func (q *sharedProviderQuota) refreshAt(maxAge time.Duration) time.Time {
 	}
 	next := q.observedAt.Add(min(sharedQuotaRefreshInterval, maxAge))
 	for _, window := range []sharingWindow{q.weekly, q.short} {
-		if window.period == 0 {
+		if window.period == 0 || window.inactive {
 			continue
 		}
 		due := window.resetAt.Add(-sharedQuotaResetLead)
@@ -195,7 +197,11 @@ func (m *Manager) ObserveSharedProviderQuota(credential *Auth, observedAt time.T
 			dst.usedFraction = math.NaN()
 			continue
 		}
-		*dst = sharingWindow{period: window.Period, resetAt: window.ResetAt, usedFraction: window.UsedPercent / 100}
+		*dst = sharingWindow{
+			period: window.Period, resetAt: window.ResetAt, usedFraction: window.UsedPercent / 100,
+			inactive: window.Inactive && strings.EqualFold(credential.Provider, "claude") &&
+				window.Period == shortSharingPeriod && window.UsedPercent == 0 && window.ResetAt.IsZero(),
+		}
 	}
 	m.mu.Lock()
 	current := m.auths[credential.ID]

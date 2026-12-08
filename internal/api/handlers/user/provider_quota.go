@@ -46,6 +46,8 @@ type providerQuotaAccount struct {
 	Error     string                `json:"error,omitempty"`
 	Windows   []providerQuotaWindow `json:"windows"`
 	FetchedAt time.Time             `json:"fetched_at,omitempty"`
+	Stale     bool                  `json:"stale,omitempty"`
+	RetryAt   *time.Time            `json:"retry_at,omitempty"`
 }
 
 type providerQuotaWindow = providerquota.Window
@@ -84,9 +86,29 @@ func (h *Handler) providerQuotaAccounts(ctx context.Context, userID string) ([]p
 	}
 
 	accounts := make([]providerQuotaAccount, len(auths))
+	h.quotaMu.Lock()
+	cfg := h.cfg
+	h.quotaMu.Unlock()
 	var workers sync.WaitGroup
 	for index, auth := range auths {
 		base := providerQuotaAccountForAuth(auth)
+		if base.Provider == "claude" && base.Status == "pending" && h.claudeUsage != nil {
+			workers.Go(func() {
+				usage, err := h.claudeUsage.Read(ctx, cfg, auth)
+				base.Windows, base.FetchedAt = usage.Windows, usage.ObservedAt
+				if !usage.RetryAt.IsZero() {
+					base.RetryAt = &usage.RetryAt
+				}
+				base.Status = "ok"
+				if err != nil {
+					base.Status = "unavailable"
+					base.Error = providerQuotaErrorCode(err)
+					base.Stale = !usage.ObservedAt.IsZero()
+				}
+				accounts[index] = base
+			})
+			continue
+		}
 		cacheKey := providerQuotaCacheKey(userID, auth)
 		if cached, ok := h.cachedProviderQuota(cacheKey); ok {
 			accounts[index] = cached
@@ -114,7 +136,7 @@ func (h *Handler) providerQuotaAccounts(ctx context.Context, userID string) ([]p
 					return nil, ctx.Err()
 				default:
 				}
-				return fetchProviderQuota(ctx, h.cfg, auth)
+				return fetchProviderQuota(ctx, cfg, auth)
 			})
 			if errFetch != nil {
 				base.Status = "unavailable"
@@ -258,6 +280,8 @@ func providerQuotaErrorCode(err error) string {
 		return "provider_not_supported"
 	case errors.Is(err, providerquota.ErrNoToken):
 		return "missing_access_token"
+	case errors.Is(err, providerquota.ErrUsageRateLimited):
+		return "rate_limited"
 	case errors.Is(err, errProviderQuotaBusy):
 		return "busy"
 	case errors.Is(err, context.Canceled):
