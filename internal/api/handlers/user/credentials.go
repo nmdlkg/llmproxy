@@ -426,6 +426,8 @@ func credentialResponse(auth *coreauth.Auth) gin.H {
 		"provider":                          auth.Provider,
 		"disabled":                          auth.Disabled,
 		"shared":                            auth.Shared(),
+		"requires_sign_in":                  auth.RequiresSignIn,
+		"renewal_state":                     auth.RenewalStateAt(time.Now()),
 		coreauth.ShareCapPercentMetadataKey: auth.ShareCapPercent(),
 	}
 	if email, ok := auth.Metadata["email"].(string); ok && strings.TrimSpace(email) != "" {
