@@ -35,8 +35,6 @@ var quotaCooldownDisabled atomic.Bool
 
 var transientErrorCooldownSeconds atomic.Int64
 
-const modelSupportRetryAfter = 24 * time.Hour
-
 // SetQuotaCooldownDisabled toggles auth/model cooldown scheduling globally.
 func SetQuotaCooldownDisabled(disable bool) {
 	quotaCooldownDisabled.Store(disable)
@@ -2469,7 +2467,7 @@ func (m *Manager) markResult(ctx context.Context, result Result) bool {
 						} else if result.RetryAfter != nil && *result.RetryAfter > 0 {
 							state.NextRetryAfter = now.Add(*result.RetryAfter)
 						} else {
-							next := now.Add(modelSupportRetryAfter)
+							next := now.Add(12 * time.Hour)
 							state.NextRetryAfter = next
 						}
 						ownModelNonQuotaDeadline = state.NextRetryAfter
