@@ -16,6 +16,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/api/handlers/authfiles"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/providerquota"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/tenancy"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/userpanelasset"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
@@ -59,6 +60,11 @@ type Handler struct {
 	quotaFetches    singleflight.Group
 	quotaSlotMu     sync.Mutex
 	quotaFetchSlots chan struct{}
+	claudeUsage     *providerquota.ClaudeUsageCache
+}
+
+func (h *Handler) SetClaudeUsageCache(cache *providerquota.ClaudeUsageCache) {
+	h.claudeUsage = cache
 }
 
 // NewHandler creates the user API handler from the active server services.
@@ -97,7 +103,9 @@ func (h *Handler) SetConfig(cfg *config.Config) {
 	if h == nil || cfg == nil {
 		return
 	}
+	h.quotaMu.Lock()
 	h.cfg = cfg
+	h.quotaMu.Unlock()
 	if h.tokenStore != nil {
 		if baseDirSetter, ok := h.tokenStore.(interface{ SetBaseDir(string) }); ok {
 			baseDirSetter.SetBaseDir(cfg.AuthDir)

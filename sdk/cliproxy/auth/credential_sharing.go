@@ -80,10 +80,11 @@ type sharingWindow struct {
 	period       time.Duration
 	resetAt      time.Time
 	usedFraction float64
+	inactive     bool
 }
 
 func (w sharingWindow) isCurrent(now time.Time) bool {
-	return w.resetAt.After(now) && w.usedFraction >= 0 && w.usedFraction <= 1
+	return (w.inactive || w.resetAt.After(now)) && w.usedFraction >= 0 && w.usedFraction <= 1
 }
 
 func currentSharingObservation(observedAt, now time.Time, maxAge time.Duration) bool {
@@ -100,6 +101,9 @@ func (m *Manager) sharedQuotaObservationMaxAge() time.Duration {
 }
 
 func (w sharingWindow) hasSurplus(cap ShareCapPercent, now time.Time) bool {
+	if w.inactive {
+		return w.usedFraction == 0
+	}
 	untilReset := w.resetAt.Sub(now)
 	if untilReset <= 0 || !(w.usedFraction >= 0 && w.usedFraction < 1) {
 		return false

@@ -28,6 +28,9 @@ func (h *Handler) GetCapacityPlan(c *gin.Context) {
 	}
 	rows := make([]planRow, 0)
 	for _, account := range accounts {
+		if account.Stale {
+			continue
+		}
 		for _, window := range account.Windows {
 			risk, priority := capacityRisk(window.RemainingPercent)
 			rows = append(rows, planRow{Provider: account.Provider, Credential: redactedCredentialHandle(user.ID, account.Label), Window: window.Name, RemainingPercent: window.RemainingPercent, ResetAt: window.ResetAt, UsePriority: priority, ExhaustionRisk: risk, ModelExclusiveCapacity: nil})

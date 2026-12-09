@@ -183,6 +183,48 @@ func TestSharedQuotaSupervisorDemandSharesProbeAndRespectsBackoff(t *testing.T) 
 	})
 }
 
+func TestSharedQuotaDemandQueuesBeforeRoutineRefresh(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		manager := auth.NewManager(nil, &auth.RoundRobinSelector{}, nil)
+		credential, err := manager.Register(context.Background(), &auth.Auth{
+			ID: "claude-share", Provider: "claude",
+			Metadata: map[string]any{"owner_user_id": "owner", "shared": true, "access_token": "fixture"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		now := time.Now()
+		weekly := auth.SharedQuotaWindow{Period: 7 * 24 * time.Hour, ResetAt: now.Add(7 * 24 * time.Hour), UsedPercent: 10}
+		short := auth.SharedQuotaWindow{Period: 5 * time.Hour, ResetAt: now.Add(-time.Second), UsedPercent: 99}
+		if !manager.ObserveSharedProviderQuota(credential, now, []auth.SharedQuotaWindow{weekly, short}) {
+			t.Fatal("could not store previous observation")
+		}
+		cfg := &config.Config{}
+		cfg.Tenancy.Enabled = true
+		supervisor := newSharedQuotaSupervisor(manager, cfg)
+		supervisor.poll = time.Hour
+		var probes atomic.Int32
+		supervisor.fetch = func(context.Context, *config.Config, *auth.Auth) ([]providerquota.Window, error) {
+			probes.Add(1)
+			windows := sharedQuotaProbeFixtureWindows(time.Now().Add(time.Hour))
+			zero := 0.0
+			windows[0].UsedPercent, windows[0].ResetAt, windows[0].Inactive = &zero, nil, true
+			return windows, nil
+		}
+		borrower := constant.WithTenant(context.Background(), "borrower", "")
+		supervisor.start(borrower)
+		defer supervisor.stop()
+		synctest.Wait()
+		if probes.Load() != 0 {
+			t.Fatal("background refresh ran before its scheduled time")
+		}
+		<-time.After(time.Second)
+		if !supervisor.requestProbe(borrower, map[string]struct{}{credential.ID: {}}) || probes.Load() != 1 {
+			t.Fatal("request-triggered quota refresh did not restore the shared credential")
+		}
+	})
+}
+
 func registerSharedQuotaProbeFixture(t *testing.T, manager *auth.Manager, id, owner string, shared bool) *auth.Auth {
 	t.Helper()
 	registered, err := manager.Register(context.Background(), &auth.Auth{

@@ -9,6 +9,7 @@ import (
 	managementHandlers "github.com/router-for-me/CLIProxyAPI/v8/internal/api/handlers/management"
 	userHandlers "github.com/router-for-me/CLIProxyAPI/v8/internal/api/handlers/user"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/providerquota"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/tenancy"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/userpanelasset"
 	sdkAuth "github.com/router-for-me/CLIProxyAPI/v8/sdk/auth"
@@ -39,13 +40,14 @@ type forkRuntime struct {
 	userPanelAsset        *userpanelasset.Manager
 	userPanelSupervisor   *userpanelasset.Supervisor
 	sharedQuotaSupervisor *sharedQuotaSupervisor
+	claudeUsage           *providerquota.ClaudeUsageCache
 }
 
 // newForkRuntime initializes the tenancy service and OTel usage export. It must
 // run before the access providers are applied because tenant authentication
 // reads the tenancy store. Initialization errors are reported by startErr.
 func newForkRuntime(cfg *config.Config, configFilePath string, authManager *auth.Manager, options forkOptionConfig) *forkRuntime {
-	f := &forkRuntime{}
+	f := &forkRuntime{claudeUsage: providerquota.NewClaudeUsageCache()}
 
 	// The panel is maintained in the separate CLIProxyAPI-User-Panel repository.
 	// The backend serves its configured local build or verified release cache;
@@ -64,6 +66,7 @@ func newForkRuntime(cfg *config.Config, configFilePath string, authManager *auth
 			if tenancyService != nil {
 				f.sharedQuotaSupervisor = newSharedQuotaSupervisor(authManager, cfg)
 				if f.sharedQuotaSupervisor != nil {
+					f.sharedQuotaSupervisor.claudeUsage = f.claudeUsage
 					authManager.SetSharedQuotaProbe(f.sharedQuotaSupervisor.requestProbe)
 				}
 			}
@@ -112,6 +115,7 @@ func (f *forkRuntime) attachManagement(cfg *config.Config, authManager *auth.Man
 	}
 	if mgmt != nil {
 		mgmt.SetPostAuthHook(authfiles.ComposeOwnerStampHook(postAuthHook))
+		mgmt.SetClaudeUsageCache(f.claudeUsage)
 	}
 	f.user = userHandlers.NewHandler(
 		cfg,
@@ -121,6 +125,7 @@ func (f *forkRuntime) attachManagement(cfg *config.Config, authManager *auth.Man
 		mgmt,
 	)
 	f.user.SetUserPanelAsset(f.userPanelAsset)
+	f.user.SetClaudeUsageCache(f.claudeUsage)
 }
 
 // startErr reports initialization failures that must prevent serving traffic.

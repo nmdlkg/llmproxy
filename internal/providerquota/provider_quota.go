@@ -3,7 +3,6 @@ package providerquota
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -13,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MoeForge/moego/json"
 	codexauth "github.com/router-for-me/CLIProxyAPI/v8/internal/auth/codex"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps"
@@ -22,8 +22,8 @@ import (
 const (
 	providerQuotaBodyLimit = 1 << 20
 
-	claudeProviderQuotaURL = "https://api.anthropic.com/api/oauth/usage"
-	codexProviderQuotaURL  = "https://chatgpt.com/backend-api/wham/usage"
+	ClaudeUsageURL        = "https://api.anthropic.com/api/oauth/usage"
+	codexProviderQuotaURL = "https://chatgpt.com/backend-api/wham/usage"
 )
 
 var (
@@ -38,6 +38,7 @@ type Window struct {
 	UsedPercent      *float64   `json:"used_percent,omitempty"`
 	RemainingPercent *float64   `json:"remaining_percent,omitempty"`
 	ResetAt          *time.Time `json:"reset_at,omitempty"`
+	Inactive         bool       `json:"-"`
 }
 
 // Fetch reads the current account quota from the fixed OAuth provider endpoint.
@@ -49,7 +50,7 @@ func Fetch(ctx context.Context, cfg *config.Config, auth *coreauth.Auth) ([]Wind
 	var endpoint string
 	switch provider {
 	case "claude":
-		endpoint = claudeProviderQuotaURL
+		endpoint = ClaudeUsageURL
 	case "codex":
 		endpoint = codexProviderQuotaURL
 	default:
@@ -59,9 +60,23 @@ func Fetch(ctx context.Context, cfg *config.Config, auth *coreauth.Auth) ([]Wind
 	if token == "" {
 		return nil, ErrNoToken
 	}
+	response, errFetch := fetchResponse(ctx, cfg, auth, endpoint, token, provider)
+	if errFetch != nil {
+		return nil, errFetch
+	}
+	return response.windows(provider)
+}
+
+type usageResponse struct {
+	status int
+	header http.Header
+	body   []byte
+}
+
+func fetchResponse(ctx context.Context, cfg *config.Config, auth *coreauth.Auth, endpoint, token, provider string) (usageResponse, error) {
 	request, errRequest := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if errRequest != nil {
-		return nil, errRequest
+		return usageResponse{}, errRequest
 	}
 	request.Header.Set("Accept", "application/json")
 	request.Header.Set("Authorization", "Bearer "+token)
@@ -81,25 +96,34 @@ func Fetch(ctx context.Context, cfg *config.Config, auth *coreauth.Auth) ([]Wind
 	}
 	response, errDo := client.Do(request)
 	if errDo != nil {
-		return nil, errDo
+		return usageResponse{}, errDo
 	}
 	defer func() {
 		_ = response.Body.Close()
 	}()
-	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
-		return nil, fmt.Errorf("provider quota upstream status %d", response.StatusCode)
+	result := usageResponse{status: response.StatusCode, header: response.Header}
+	if provider != "claude" && (result.status < http.StatusOK || result.status >= http.StatusMultipleChoices) {
+		return result, nil
 	}
 	body, errRead := io.ReadAll(io.LimitReader(response.Body, providerQuotaBodyLimit+1))
 	if errRead != nil {
-		return nil, errRead
+		return result, errRead
 	}
 	if len(body) > providerQuotaBodyLimit {
-		return nil, errors.New("provider quota response too large")
+		return result, errors.New("provider quota response too large")
+	}
+	result.body = body
+	return result, nil
+}
+
+func (r usageResponse) windows(provider string) ([]Window, error) {
+	if r.status < http.StatusOK || r.status >= http.StatusMultipleChoices {
+		return nil, fmt.Errorf("provider quota upstream status %d", r.status)
 	}
 	if provider == "claude" {
-		return parseClaudeProviderQuota(body)
+		return parseClaudeProviderQuota(r.body)
 	}
-	return parseCodexProviderQuotaAt(body, time.Now().UTC())
+	return parseCodexProviderQuotaAt(r.body, time.Now().UTC())
 }
 
 func providerQuotaAccountID(auth *coreauth.Auth) string {
@@ -149,6 +173,8 @@ func parseClaudeProviderQuota(body []byte) ([]Window, error) {
 		if reset, ok := quotaTime(values["resets_at"]); ok {
 			window.ResetAt = timePointer(reset)
 		}
+		window.Inactive = candidate.key == "five_hour" && window.UsedPercent != nil &&
+			*window.UsedPercent == 0 && string(values["resets_at"]) == "null"
 		windows = append(windows, window)
 	}
 	if len(windows) == 0 {

@@ -199,6 +199,24 @@ retain the corresponding business operation's fields.
 | `/plugins/store/<id>/install` | POST | Install or update a plugin. |
 | `/plugins/<id>/quota` | GET, POST, DELETE | Read, fetch, or reset plugin quota. |
 
+### Claude OAuth usage reads
+
+The management API, user quota API, and routing quota worker share a Claude
+Usage cache. A successful lookup is reusable for up to five minutes. A 429
+starts at least five minutes of retry delay for that credential.
+
+For a credential-scoped GET to `https://api.anthropic.com/api/oauth/usage`,
+`POST /requests/api-call` can include these fields alongside its usual response.
+
+| Field | Description |
+| --- | --- |
+| `usage_observed_at` | When the last successful provider observation began. |
+| `usage_retry_at` | When the cache allows the next provider lookup after a 429. |
+| `usage_last_success_body` | The last successful response body when the latest lookup failed. |
+
+The response's `status_code` still reports the Usage lookup result. A 429
+on this endpoint does not set an inference cooldown.
+
 ## OAuth
 
 The login URL is shared by all providers. Set the required `provider` query
